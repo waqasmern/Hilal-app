@@ -62,9 +62,6 @@ export default function SettingsPage() {
     const [detectingPrinters, setDetectingPrinters] = useState(false);
     const [testPrintingThermal, setTestPrintingThermal] = useState(false);
     const [testPrintingA4, setTestPrintingA4] = useState(false);
-    // TODO: Remove before production
-    const [clearingTransactions, setClearingTransactions] = useState(false);
-    const [confirmClearModalOpen, setConfirmClearModalOpen] = useState(false);
 
     // Bank Accounts Manager State
     const [bankModalOpen, setBankModalOpen] = useState(false);
@@ -114,28 +111,7 @@ export default function SettingsPage() {
         setTimeout(() => setAlertState(prev => ({ ...prev, isOpen: false })), 4500);
     };
 
-    // TODO: Remove before production
-    const handleClearAllTransactions = async () => {
-        setClearingTransactions(true);
-        try {
-            const token = localStorage.getItem('token');
-            const res = await fetch('http://localhost:5000/api/admin/clear-transactions', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` }
-            });
-            const data = await res.json();
-            if (res.ok && data.success) {
-                setConfirmClearModalOpen(false);
-                showAlert('Data & Stock Cleared', 'All sales, returns, purchases, ledgers, and payments have been cleared, and inventory stock has been reset to 0.', 'success');
-            } else {
-                showAlert('Clear Failed', data.error || 'Failed to clear transactions.', 'error');
-            }
-        } catch (err) {
-            showAlert('Error', err.message || 'Network error while clearing transactions.', 'error');
-        } finally {
-            setClearingTransactions(false);
-        }
-    };
+
 
     const fetchPrinters = async () => {
         setDetectingPrinters(true);
@@ -1831,61 +1807,7 @@ export default function SettingsPage() {
                 </form>
             )}
 
-            {/* TODO: Remove before production - Temporary Pre-Production Testing Reset */}
-            <div className="bg-rose-50/60 border border-rose-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                        <span className="font-extrabold text-xs text-rose-900">
-                            Clear Test Data (Sales, Ledgers &amp; Payments)
-                        </span>
-                        <span className="px-2 py-0.5 bg-rose-100 text-rose-800 text-[10px] font-extrabold rounded">
-                            PRE-PRODUCTION
-                        </span>
-                    </div>
-                    <p className="text-[11px] text-rose-700">
-                        Clears all sales, returns, purchases, customer/supplier ledgers, and payments, and resets all inventory stock to 0 while keeping products, categories, customers, suppliers, and settings intact.
-                    </p>
-                </div>
-                <button
-                    type="button"
-                    onClick={() => setConfirmClearModalOpen(true)}
-                    disabled={clearingTransactions}
-                    className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs shadow-xs transition-all cursor-pointer disabled:opacity-50 shrink-0"
-                >
-                    Clear All Transactions &amp; Reset Stock
-                </button>
-            </div>
 
-            {confirmClearModalOpen && (
-                <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-rose-200">
-                        <div className="space-y-1">
-                            <h3 className="font-extrabold text-rose-800 text-sm">Confirm Clear Test Data &amp; Reset Stock</h3>
-                            <p className="text-xs text-gray-600">
-                                This will permanently delete all <strong>sales, sales returns, purchases, customer &amp; supplier ledgers, and payments</strong>, reset all customer &amp; supplier balances to <strong>Rs. 0</strong>, and reset <strong>all product inventory stock to 0</strong>. Products, categories, units, and settings will not be deleted.
-                            </p>
-                        </div>
-                        <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
-                            <button
-                                type="button"
-                                onClick={() => setConfirmClearModalOpen(false)}
-                                disabled={clearingTransactions}
-                                className="px-4 py-2 border border-gray-300 rounded-xl text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer"
-                            >
-                                Cancel
-                            </button>
-                            <button
-                                type="button"
-                                onClick={handleClearAllTransactions}
-                                disabled={clearingTransactions}
-                                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50"
-                            >
-                                {clearingTransactions ? 'Clearing...' : 'Yes, Clear All'}
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
 
             {/* MODAL: ADD / EDIT BANK ACCOUNT */}
             {bankModalOpen && (

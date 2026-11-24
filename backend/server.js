@@ -4658,40 +4658,7 @@ app.put('/api/settings', authenticateToken, requireAdmin, (req, res) => {
     });
 });
 
-// Clears all sales, returns, purchases, ledgers, payments, and resets inventory stock to 0 while keeping products, customers, suppliers, settings
-app.post('/api/admin/clear-transactions', authenticateToken, requireAdmin, (req, res) => {
-    db.serialize(() => {
-        db.run("BEGIN TRANSACTION");
-        db.run("DELETE FROM sale_return_items");
-        db.run("DELETE FROM sale_returns");
-        db.run("DELETE FROM sale_items");
-        db.run("DELETE FROM sales");
-        db.run("DELETE FROM purchase_return_items");
-        db.run("DELETE FROM purchase_returns");
-        db.run("DELETE FROM purchase_items");
-        db.run("DELETE FROM purchases");
-        db.run("DELETE FROM customer_ledger");
-        db.run("DELETE FROM supplier_ledger");
-        db.run("DELETE FROM payments");
-        db.run("DELETE FROM expenses");
-        db.run("DELETE FROM cash_registers");
-        db.run("DELETE FROM stock_movements");
-        db.run("DELETE FROM sync_queue WHERE entity_name IN ('sales', 'purchases', 'payments', 'customer_ledger', 'supplier_ledger', 'expenses', 'stock_movements')");
-        db.run("UPDATE customers SET balance = 0, opening_balance = 0");
-        db.run("UPDATE suppliers SET balance = 0, opening_balance = 0");
-        db.run("UPDATE inventory_stock SET quantity = 0, loose_quantity = 0, updated_at = datetime('now', 'localtime')");
-        db.run("UPDATE product_variants SET current_stock = 0");
-        db.run("DELETE FROM sqlite_sequence WHERE name IN ('sales', 'sale_items', 'sale_returns', 'sale_return_items', 'purchases', 'purchase_items', 'purchase_returns', 'purchase_return_items', 'customer_ledger', 'supplier_ledger', 'payments', 'expenses', 'cash_registers', 'stock_movements')");
-        db.run("COMMIT", (err) => {
-            if (err) {
-                db.run("ROLLBACK");
-                return res.status(500).json({ error: err.message });
-            }
-            logAudit(req.user?.id || 1, req.user?.username || 'admin', 'CLEAR_TRANSACTIONS', 'sales', null, 'Cleared all test transactions, sales, returns, purchases, ledgers, payments, and reset inventory stock to 0');
-            res.json({ success: true, message: 'All sales, returns, purchases, ledgers, and payments cleared, and inventory stock reset to 0 successfully.' });
-        });
-    });
-});
+
 
 // ─── WHATSAPP BAILEYS & DUES REMINDERS API ──────────────────────────────────
 app.get('/api/whatsapp/status', authenticateToken, (req, res) => {
