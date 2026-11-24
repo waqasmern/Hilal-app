@@ -17,6 +17,7 @@ import ThermalReceipt from '../components/ThermalReceipt';
 import WholesaleA4InvoiceModal from '../components/WholesaleA4InvoiceModal';
 import WalkinCreditModal from '../components/WalkinCreditModal';
 import { triggerPrintHtml, generateThermalReceiptHtml, generateWholesaleInvoiceA4Html, truncateItemName, formatPackShort, downloadAndOpenPdf } from '../../lib/printHelper';
+import { playBarcodeBeep } from '../../lib/barcodeGenerator';
 import { apiUrl, resolveMediaUrl } from '../../lib/api';
 
 function parseDate(dateInput) {
@@ -118,6 +119,7 @@ export default function POSPage() {
     const cart = useSelector(state => state.cart);
     const settings = useSelector(state => state.settings);
     const isAutoScaleDiscount = settings?.auto_scale_item_discount !== 'false';
+    const isPreventZeroStockSales = settings?.prevent_zero_stock_sales === 'true';
 
     const handleToggleAutoScaleDiscount = async () => {
         const nextVal = isAutoScaleDiscount ? 'false' : 'true';
@@ -130,6 +132,7 @@ export default function POSPage() {
     };
 
     const [products, setProducts] = useState([]);
+    const [scanToast, setScanToast] = useState(null);
     const [categories, setCategories] = useState([]);
     const [customers, setCustomers] = useState([]);
     const [customerSpecialPrices, setCustomerSpecialPrices] = useState([]);
@@ -456,6 +459,24 @@ export default function POSPage() {
         const chosenPack = targetPackaging || defaultPack;
         const packTypeId = chosenPack.packaging_type_id || chosenPack.id;
 
+        // Zero-stock / Insufficient-stock blocking check when prevent_zero_stock_sales setting is active
+        if (isPreventZeroStockSales) {
+            const currentStock = parseFloat(product.current_stock) || 0;
+            if (currentStock <= 0) {
+                showAlert('Zero Stock Alert', `Cannot add "${product.product_name}". This product has 0 stock in warehouse, and zero-stock sales are blocked in Settings.`, 'warning');
+                return;
+            }
+            const factor = parseFloat(chosenPack.conversion_factor) || 1;
+            const existingQtyInCart = (cart.items || [])
+                .filter(it => it.variant_id === product.variant_id)
+                .reduce((sum, it) => sum + ((parseFloat(it.quantity) || 0) * (parseFloat(it.conversion_factor) || 1)), 0);
+
+            if (existingQtyInCart + factor > currentStock) {
+                showAlert('Stock Exceeded', `Cannot add more "${product.product_name}". Only ${currentStock} ${product.unit_symbol || product.unit_name || 'units'} available in stock (Cart already has ${existingQtyInCart}).`, 'warning');
+                return;
+            }
+        }
+
         const specialPrice = (partyType === 'customer')
             ? customerPriceMap.get(`${product.variant_id}_${packTypeId}`)
             : undefined;
@@ -502,6 +523,30 @@ export default function POSPage() {
         return map;
     }, [products]);
 
+    // Process a scanned or typed barcode instantly
+    const processScannedBarcode = (rawCode) => {
+        if (!rawCode) return;
+        const code = rawCode.toLowerCase().trim();
+        const matched = barcodeMap.get(code);
+        if (matched) {
+            handleAddToCart(matched.product, matched.pack || undefined);
+            playBarcodeBeep(true);
+            setScanToast({
+                type: 'success',
+                message: `✓ Scanned: ${matched.product.product_name} (${matched.pack?.packaging_name || 'Unit'})`
+            });
+            setTimeout(() => setScanToast(null), 3000);
+            setSearchQuery('');
+        } else {
+            playBarcodeBeep(false);
+            setScanToast({
+                type: 'error',
+                message: `⚠️ Barcode "${rawCode}" not found in catalog!`
+            });
+            setTimeout(() => setScanToast(null), 4000);
+        }
+    };
+
     // Quick scanner and Enter key handler for barcode & instant search
     const handleSearchKeyDown = (e) => {
         if (e.key === 'Enter') {
@@ -513,6 +558,12 @@ export default function POSPage() {
             const matched = barcodeMap.get(query);
             if (matched) {
                 handleAddToCart(matched.product, matched.pack || undefined);
+                playBarcodeBeep(true);
+                setScanToast({
+                    type: 'success',
+                    message: `✓ Scanned: ${matched.product.product_name} (${matched.pack?.packaging_name || 'Unit'})`
+                });
+                setTimeout(() => setScanToast(null), 3000);
                 setSearchQuery('');
                 return;
             }
@@ -529,11 +580,46 @@ export default function POSPage() {
         }
     };
 
-    // Global keyboard shortcuts: F2 or '/' to instantly focus search bar
+    // Global Hardware Barcode Scanner Listener & Keyboard Shortcuts
+    // Automatically intercepts hardware scanner gun keystrokes from ANYWHERE on the screen
     useEffect(() => {
+        let buffer = '';
+        let lastKeyTime = Date.now();
+
         const handleGlobalKeyDown = (e) => {
             const activeElem = document.activeElement;
-            const isTyping = activeElem && (activeElem.tagName === 'INPUT' || activeElem.tagName === 'TEXTAREA' || activeElem.isContentEditable);
+            const isTyping = activeElem && (
+                activeElem.tagName === 'INPUT' ||
+                activeElem.tagName === 'TEXTAREA' ||
+                activeElem.isContentEditable
+            );
+
+            const now = Date.now();
+            const timeDiff = now - lastKeyTime;
+            lastKeyTime = now;
+
+            // Scanner terminates sequence with Enter key
+            if (e.key === 'Enter') {
+                if (buffer.length >= 3) {
+                    e.preventDefault();
+                    const scanned = buffer.trim();
+                    buffer = '';
+                    processScannedBarcode(scanned);
+                    return;
+                }
+                buffer = '';
+            } else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+                // If user is NOT typing in the search input, buffer hardware scanner speed keystrokes
+                if (activeElem !== searchInputRef.current) {
+                    if (timeDiff > 70 && isTyping) {
+                        buffer = e.key;
+                    } else if (timeDiff > 130 && !isTyping) {
+                        buffer = e.key;
+                    } else {
+                        buffer += e.key;
+                    }
+                }
+            }
 
             if (e.key === 'F2') {
                 e.preventDefault();
@@ -548,7 +634,7 @@ export default function POSPage() {
 
         window.addEventListener('keydown', handleGlobalKeyDown);
         return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-    }, []);
+    }, [barcodeMap, products, isPreventZeroStockSales]);
 
     // Helper to format stock for wholesale view
     const formatPosStock = (product) => {
@@ -565,6 +651,20 @@ export default function POSPage() {
         const selectedPack = packList.find(p => (p.packaging_type_id || p.id) === parseInt(packId));
         if (selectedPack) {
             const packTypeId = selectedPack.packaging_type_id || selectedPack.id;
+
+            if (isPreventZeroStockSales && prod) {
+                const currentStock = parseFloat(prod.current_stock) || 0;
+                const newFactor = parseFloat(selectedPack.conversion_factor) || 1;
+                const currentQty = parseFloat(item.quantity) || 1;
+                const otherCartUnits = (cart.items || [])
+                    .filter((_, idx) => idx !== itemIndex && _.variant_id === item.variant_id)
+                    .reduce((sum, it) => sum + ((parseFloat(it.quantity) || 0) * (parseFloat(it.conversion_factor) || 1)), 0);
+
+                if ((currentQty * newFactor) + otherCartUnits > currentStock) {
+                    showAlert('Insufficient Stock', `Cannot switch to "${selectedPack.packaging_name}". Required: ${(currentQty * newFactor) + otherCartUnits} units, but only ${currentStock} in stock.`, 'warning');
+                    return;
+                }
+            }
             const specialPrice = (partyType === 'customer')
                 ? customerPriceMap.get(`${item.variant_id}_${packTypeId}`)
                 : undefined;
@@ -642,6 +742,30 @@ export default function POSPage() {
     const handleCheckout = async (isAdminApproved = false, overrideWalkinData = null) => {
         const validItems = (cart.items || []).filter(it => (parseFloat(it.quantity) || 0) > 0);
         if (validItems.length === 0) return alert('Cart is empty or contains no items with quantity greater than 0!');
+
+        // Check prevent_zero_stock_sales setting before proceeding
+        if (isPreventZeroStockSales) {
+            const variantUsage = new Map();
+            for (const it of validItems) {
+                const factor = parseFloat(it.conversion_factor) || 1;
+                const qty = parseFloat(it.quantity) || 0;
+                variantUsage.set(it.variant_id, (variantUsage.get(it.variant_id) || 0) + (qty * factor));
+            }
+
+            for (const it of validItems) {
+                const prod = products.find(p => p.variant_id === it.variant_id);
+                const currentStock = prod ? (parseFloat(prod.current_stock) || 0) : 0;
+                if (currentStock <= 0) {
+                    showAlert('Zero Stock Alert', `Cannot complete sale. Product "${it.product_name || 'Item'}" has 0 stock in warehouse. Zero-stock sales are blocked in Settings.`, 'warning');
+                    return;
+                }
+                const totalReq = variantUsage.get(it.variant_id) || 0;
+                if (totalReq > currentStock) {
+                    showAlert('Insufficient Stock', `Cannot complete sale. "${it.product_name || 'Item'}" requires ${totalReq} units, but only ${currentStock} available in warehouse.`, 'warning');
+                    return;
+                }
+            }
+        }
 
         // Check if Walk-in customer has pending/partial due and requires real Name & Phone
         if (partyType === 'walkin' && remainingBalance > 0) {
@@ -1038,14 +1162,24 @@ export default function POSPage() {
 
     return (
         <div className="flex flex-col gap-2 w-full lg:h-[calc(100vh-5.5rem)] min-h-0 lg:overflow-hidden relative pb-14 lg:pb-0">
+            {/* FAST HARDWARE SCANNER TOAST NOTIFICATION */}
+            {scanToast && (
+                <div className={`fixed top-4 right-4 z-[9999] px-4 py-2.5 rounded-xl shadow-2xl flex items-center gap-2 text-xs font-bold transition-all border animate-in fade-in duration-150 ${scanToast.type === 'success'
+                    ? 'bg-emerald-600 text-white border-emerald-400 shadow-emerald-900/20'
+                    : 'bg-rose-600 text-white border-rose-400 shadow-rose-900/20'
+                    }`}>
+                    <IconBarcode className="w-4 h-4 text-white shrink-0" />
+                    <span>{scanToast.message}</span>
+                </div>
+            )}
             {/* MOBILE VIEW TOGGLE TABS (Visible only on < lg screens) */}
             <div className="flex lg:hidden items-center bg-gray-100 p-1 rounded-2xl gap-1 shrink-0 border border-gray-200 shadow-2xs">
                 <button
                     type="button"
                     onClick={() => setMobileTab('catalog')}
                     className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${mobileTab === 'catalog'
-                            ? 'bg-black text-white shadow-xs font-black'
-                            : 'text-gray-700 hover:text-gray-900 hover:bg-white/60'
+                        ? 'bg-black text-white shadow-xs font-black'
+                        : 'text-gray-700 hover:text-gray-900 hover:bg-white/60'
                         }`}
                 >
                     <IconSearch className="w-3.5 h-3.5" />
@@ -1058,8 +1192,8 @@ export default function POSPage() {
                     type="button"
                     onClick={() => setMobileTab('cart')}
                     className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${mobileTab === 'cart'
-                            ? 'bg-black text-white shadow-xs font-black'
-                            : 'text-gray-700 hover:text-gray-900 hover:bg-white/60'
+                        ? 'bg-black text-white shadow-xs font-black'
+                        : 'text-gray-700 hover:text-gray-900 hover:bg-white/60'
                         }`}
                 >
                     <IconPOS className="w-3.5 h-3.5" />
@@ -1431,7 +1565,7 @@ export default function POSPage() {
                                                 <div>
                                                     {/* Product Title */}
                                                     <h3
-                                                        className="font-bold text-gray-900 text-[11px] group-hover:text-blue-700 transition-colors truncate leading-tight"
+                                                        className="font-bold text-gray-900 text-[9px] group-hover:text-blue-700 transition-colors truncate leading-tight"
                                                         title={product.product_name}
                                                     >
                                                         {product.product_name}
@@ -1445,69 +1579,73 @@ export default function POSPage() {
                                                 {/* Packaging Options & Direct Add-to-Cart Action */}
                                                 <div className="mt-1 pt-1 border-t border-gray-100">
                                                     <div className={`grid ${packagingsList.length === 1 ? 'grid-cols-1' : packagingsList.length === 2 ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'} gap-1`}>
-                                                    {packagingsList.map((pack) => {
-                                                        const packTypeId = pack.packaging_type_id || pack.id;
-                                                        const specialPrice = (partyType === 'customer')
-                                                            ? customerPriceMap.get(`${product.variant_id}_${packTypeId}`)
-                                                            : undefined;
-                                                        const packPrice = (specialPrice !== undefined) ? specialPrice : pack.selling_price;
-                                                        const factor = parseFloat(pack.conversion_factor) || 1;
-                                                        const isHighestBulk = factor > 1 && factor === maxFactor;
-                                                        const isMiddleTier = factor > 1 && factor < maxFactor;
+                                                        {packagingsList.map((pack) => {
+                                                            const packTypeId = pack.packaging_type_id || pack.id;
+                                                            const specialPrice = (partyType === 'customer')
+                                                                ? customerPriceMap.get(`${product.variant_id}_${packTypeId}`)
+                                                                : undefined;
+                                                            const packPrice = (specialPrice !== undefined) ? specialPrice : pack.selling_price;
+                                                            const factor = parseFloat(pack.conversion_factor) || 1;
+                                                            const isHighestBulk = factor > 1 && factor === maxFactor;
+                                                            const isMiddleTier = factor > 1 && factor < maxFactor;
 
-                                                        return (
-                                                            <button
-                                                                key={pack.id || pack.packaging_type_id}
-                                                                type="button"
-                                                                onClick={(e) => {
-                                                                    e.stopPropagation();
-                                                                    handleAddToCart(product, pack);
-                                                                }}
-                                                                className={`p-1 rounded-md border text-left transition-all cursor-pointer flex flex-col justify-between hover:shadow-2xs active:scale-[0.98] group/btn ${isHighestBulk
-                                                                    ? 'bg-blue-50/80 border-blue-200 hover:bg-blue-100/80 hover:border-blue-400'
-                                                                    : isMiddleTier
-                                                                        ? 'bg-sky-50/60 border-sky-200 hover:bg-sky-100/60 hover:border-sky-300'
-                                                                        : 'bg-gray-50 border-gray-200 hover:bg-blue-50 hover:border-blue-300'
-                                                                    }`}
-                                                                title={`Click to add 1 ${pack.packaging_name} (Rs. ${Number(packPrice || 0).toLocaleString()}) to cart`}
-                                                            >
-                                                                {/* 1. TOP: Packaging Name */}
-                                                                <div className="flex items-center gap-0.5 w-full leading-tight">
-                                                                    {isHighestBulk ? (
-                                                                        <IconBox className="w-2.5 h-2.5 text-[#1E40AF] shrink-0" />
-                                                                    ) : isMiddleTier ? (
-                                                                        <IconPackage className="w-2.5 h-2.5 text-[#1E40AF] shrink-0" />
-                                                                    ) : (
-                                                                        <IconTag className="w-2.5 h-2.5 text-blue-600 shrink-0" />
-                                                                    )}
-                                                                    <span className="text-[9px] font-bold text-gray-900 truncate tracking-tight">{pack.packaging_name}</span>
-                                                                </div>
+                                                            const isZeroStockDisabled = isPreventZeroStockSales && (parseFloat(product.current_stock) || 0) <= 0;
 
-                                                                {/* 2. PRICE: Dedicated Row */}
-                                                                <div className="mt-0.5 mb-0.5 w-full">
-                                                                    <span className="text-[9.5px] font-black text-emerald-700 font-mono tracking-tight block">
-                                                                        Rs.{Number(packPrice || 0).toLocaleString()}
-                                                                    </span>
-                                                                </div>
+                                                            return (
+                                                                <button
+                                                                    key={pack.id || pack.packaging_type_id}
+                                                                    type="button"
+                                                                    onClick={(e) => {
+                                                                        e.stopPropagation();
+                                                                        handleAddToCart(product, pack);
+                                                                    }}
+                                                                    className={`p-1 rounded-md border text-left transition-all flex flex-col justify-between active:scale-[0.98] group/btn ${isZeroStockDisabled
+                                                                        ? 'opacity-65 bg-gray-100 border-gray-200 cursor-not-allowed hover:border-rose-300'
+                                                                        : isHighestBulk
+                                                                            ? 'bg-blue-50/80 border-blue-200 hover:bg-blue-100/80 hover:border-blue-400 cursor-pointer hover:shadow-2xs'
+                                                                            : isMiddleTier
+                                                                                ? 'bg-sky-50/60 border-sky-200 hover:bg-sky-100/60 hover:border-sky-300 cursor-pointer hover:shadow-2xs'
+                                                                                : 'bg-gray-50 border-gray-200 hover:bg-blue-50 hover:border-blue-300 cursor-pointer hover:shadow-2xs'
+                                                                        }`}
+                                                                    title={isZeroStockDisabled ? `Out of stock (Zero-stock sales blocked in Settings)` : `Click to add 1 ${pack.packaging_name} (Rs. ${Number(packPrice || 0).toLocaleString()}) to cart`}
+                                                                >
+                                                                    {/* 1. TOP: Packaging Name */}
+                                                                    <div className="flex items-center gap-0.5 w-full leading-tight">
+                                                                        {isHighestBulk ? (
+                                                                            <IconBox className="w-2.5 h-2.5 text-[#1E40AF] shrink-0" />
+                                                                        ) : isMiddleTier ? (
+                                                                            <IconPackage className="w-2.5 h-2.5 text-[#1E40AF] shrink-0" />
+                                                                        ) : (
+                                                                            <IconTag className="w-2.5 h-2.5 text-blue-600 shrink-0" />
+                                                                        )}
+                                                                        <span className="text-[9px] font-bold text-gray-900 truncate tracking-tight">{pack.packaging_name}</span>
+                                                                    </div>
 
-                                                                {/* 3. UNITS: Dedicated Line - completely visible, never truncated */}
-                                                                <div className="text-[7.5px] font-semibold text-gray-500 my-0.5 w-full whitespace-nowrap">
-                                                                    {factor > 1 ? `${factor} ${product.unit_symbol || product.unit_name || 'pcs'}` : `1 ${product.unit_symbol || product.unit_name || 'pcs'}`}
-                                                                </div>
+                                                                    {/* 2. PRICE: Dedicated Row */}
+                                                                    <div className="mt-0.5 mb-0.5 w-full">
+                                                                        <span className="text-[9.5px] font-black text-emerald-700 font-mono tracking-tight block">
+                                                                            Rs.{Number(packPrice || 0).toLocaleString()}
+                                                                        </span>
+                                                                    </div>
 
-                                                                {/* 4. ADD BUTTON: Full Width Clean Button */}
-                                                                <div className="w-full mt-0.5">
-                                                                    <span className="w-full text-center font-bold text-white bg-[#10B981] group-hover/btn:bg-[#059669] py-0.5 rounded text-[7.5px] flex items-center justify-center gap-0.5 shadow-2xs transition-colors">
-                                                                        <IconPlus className="w-2 h-2 inline" strokeWidth={3} /> Add
-                                                                    </span>
-                                                                </div>
-                                                            </button>
-                                                        );
-                                                    })}
+                                                                    {/* 3. UNITS: Dedicated Line - completely visible, never truncated */}
+                                                                    <div className="text-[7.5px] font-semibold text-gray-500 my-0.5 w-full whitespace-nowrap">
+                                                                        {factor > 1 ? `${factor} ${product.unit_symbol || product.unit_name || 'pcs'}` : `1 ${product.unit_symbol || product.unit_name || 'pcs'}`}
+                                                                    </div>
+
+                                                                    {/* 4. ADD BUTTON: Full Width Clean Button */}
+                                                                    <div className="w-full mt-0.5">
+                                                                        <span className="w-full text-center font-bold text-white bg-[#10B981] group-hover/btn:bg-[#059669] py-0.5 rounded text-[7.5px] flex items-center justify-center gap-0.5 shadow-2xs transition-colors">
+                                                                            <IconPlus className="w-2 h-2 inline" strokeWidth={3} /> Add
+                                                                        </span>
+                                                                    </div>
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
                                                 </div>
                                             </div>
                                         </div>
-                                    </div>
                                     );
                                 })
                             )}
@@ -1551,11 +1689,10 @@ export default function POSPage() {
                             <button
                                 type="button"
                                 onClick={handleToggleAutoScaleDiscount}
-                                className={`text-[9px] font-bold px-2 py-0.5 rounded-md transition-all cursor-pointer border ${
-                                    isAutoScaleDiscount
-                                        ? 'bg-emerald-500/25 text-emerald-100 border-emerald-300/40 hover:bg-emerald-500/40'
-                                        : 'bg-white/10 text-gray-200 border-white/20 hover:bg-white/20'
-                                }`}
+                                className={`text-[9px] font-bold px-2 py-0.5 rounded-md transition-all cursor-pointer border ${isAutoScaleDiscount
+                                    ? 'bg-emerald-500/25 text-emerald-100 border-emerald-300/40 hover:bg-emerald-500/40'
+                                    : 'bg-white/10 text-gray-200 border-white/20 hover:bg-white/20'
+                                    }`}
                                 title="Auto-Scale Item Rs Discount with Quantity (ON/OFF)"
                             >
                                 Disc × Qty: {isAutoScaleDiscount ? 'ON' : 'OFF'}
@@ -1593,8 +1730,8 @@ export default function POSPage() {
                                 type="button"
                                 onClick={() => setPartyType('customer')}
                                 className={`py-1.5 px-2 rounded-lg transition-all flex items-center justify-center gap-1 cursor-pointer text-[11px] font-bold ${partyType === 'customer'
-                                        ? 'bg-[#0B3B7B] text-white shadow-xs'
-                                        : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
+                                    ? 'bg-[#0B3B7B] text-white shadow-xs'
+                                    : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
                                     }`}
                             >
                                 <IconCustomers className="w-3 h-3" />
@@ -1607,8 +1744,8 @@ export default function POSPage() {
                                     handleSelectCustomer(null);
                                 }}
                                 className={`py-1.5 px-2 rounded-lg transition-all flex items-center justify-center gap-1 cursor-pointer text-[11px] font-bold ${partyType === 'walkin'
-                                        ? 'bg-[#0B3B7B] text-white shadow-xs'
-                                        : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
+                                    ? 'bg-[#0B3B7B] text-white shadow-xs'
+                                    : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
                                     }`}
                             >
                                 <IconPOS className="w-3 h-3" />
@@ -1666,8 +1803,8 @@ export default function POSPage() {
                                                 {currentDue < 0 ? 'Advance Credit (Khata)' : 'Previous Balance'}
                                             </div>
                                             <div className={`font-black text-[11px] font-mono ${currentDue < 0
-                                                    ? 'text-emerald-700'
-                                                    : (currentDue > 0 ? 'text-rose-600' : 'text-gray-800')
+                                                ? 'text-emerald-700'
+                                                : (currentDue > 0 ? 'text-rose-600' : 'text-gray-800')
                                                 }`}>
                                                 {currentDue < 0
                                                     ? `Rs. ${Math.abs(currentDue).toLocaleString()} (Available)`
@@ -1843,6 +1980,24 @@ export default function POSPage() {
                                                         if (isNaN(val) || val <= 0) {
                                                             dispatch(removeItem(idx));
                                                         } else {
+                                                            if (isPreventZeroStockSales) {
+                                                                const prod = products.find(p => p.variant_id === item.variant_id);
+                                                                const currentStock = prod ? (parseFloat(prod.current_stock) || 0) : 0;
+                                                                const factor = parseFloat(item.conversion_factor) || 1;
+                                                                const otherUnits = (cart.items || [])
+                                                                    .filter((_, i) => i !== idx && _.variant_id === item.variant_id)
+                                                                    .reduce((sum, it) => sum + ((parseFloat(it.quantity) || 0) * (parseFloat(it.conversion_factor) || 1)), 0);
+                                                                if ((val * factor) + otherUnits > currentStock) {
+                                                                    showAlert('Stock Exceeded', `Requested quantity exceeds available stock (${currentStock} units). Quantity adjusted.`, 'warning');
+                                                                    const maxAllowedQty = Math.max(0, Math.floor(((currentStock - otherUnits) / factor) * 1000) / 1000);
+                                                                    if (maxAllowedQty <= 0) {
+                                                                        dispatch(removeItem(idx));
+                                                                    } else {
+                                                                        dispatch(updateItemQty({ index: idx, quantity: maxAllowedQty, autoScale: isAutoScaleDiscount }));
+                                                                    }
+                                                                    return;
+                                                                }
+                                                            }
                                                             dispatch(updateItemQty({ index: idx, quantity: val, autoScale: isAutoScaleDiscount }));
                                                         }
                                                     }}
@@ -1859,6 +2014,18 @@ export default function POSPage() {
                                                     onClick={() => {
                                                         const currentQty = parseFloat(item.quantity) || 0;
                                                         const newQty = Math.round((currentQty + 1) * 1000) / 1000;
+                                                        if (isPreventZeroStockSales) {
+                                                            const prod = products.find(p => p.variant_id === item.variant_id);
+                                                            const currentStock = prod ? (parseFloat(prod.current_stock) || 0) : 0;
+                                                            const factor = parseFloat(item.conversion_factor) || 1;
+                                                            const otherUnits = (cart.items || [])
+                                                                .filter((_, i) => i !== idx && _.variant_id === item.variant_id)
+                                                                .reduce((sum, it) => sum + ((parseFloat(it.quantity) || 0) * (parseFloat(it.conversion_factor) || 1)), 0);
+                                                            if ((newQty * factor) + otherUnits > currentStock) {
+                                                                showAlert('Stock Exceeded', `Cannot increase quantity. Product "${item.product_name}" only has ${currentStock} units in stock.`, 'warning');
+                                                                return;
+                                                            }
+                                                        }
                                                         dispatch(updateItemQty({ index: idx, quantity: newQty, autoScale: isAutoScaleDiscount }));
                                                     }}
                                                     className="w-4 h-full flex items-center justify-center text-[10px] font-black hover:bg-gray-100 text-gray-700 cursor-pointer transition-colors"
@@ -1903,11 +2070,10 @@ export default function POSPage() {
                                                     placeholder="0"
                                                     value={discValue || ''}
                                                     onChange={(e) => dispatch(updateItemDiscount({ index: idx, discount_value: e.target.value }))}
-                                                    className={`w-10 text-right text-[10px] border rounded px-1 py-0 h-5 bg-white font-mono font-bold focus:outline-none ${
-                                                        item.discount_capped
-                                                            ? 'border-amber-500 text-amber-800 bg-amber-50 focus:border-amber-600'
-                                                            : 'border-gray-200 focus:border-[#0B3B7B]'
-                                                    }`}
+                                                    className={`w-10 text-right text-[10px] border rounded px-1 py-0 h-5 bg-white font-mono font-bold focus:outline-none ${item.discount_capped
+                                                        ? 'border-amber-500 text-amber-800 bg-amber-50 focus:border-amber-600'
+                                                        : 'border-gray-200 focus:border-[#0B3B7B]'
+                                                        }`}
                                                     title={item.cost_price > 0
                                                         ? `Max discount: Rs. ${Math.max(0, ((parseFloat(item.price) || 0) - item.cost_price) * (parseFloat(item.quantity) || 0)).toFixed(0)} (Cost: Rs. ${item.cost_price})`
                                                         : 'Item Discount'}
@@ -2019,10 +2185,10 @@ export default function POSPage() {
                                         <div className="flex items-center gap-2">
                                             <h3 className="font-extrabold text-gray-900 text-sm">Wholesale Bill Preview</h3>
                                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border shadow-2xs ${remainingBalance <= 0
-                                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                                    : (parseFloat(cashReceived) > 0 || (cart.amount_paid !== undefined && cart.amount_paid > 0))
-                                                        ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                                        : 'bg-rose-100 text-rose-800 border-rose-300'
+                                                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                                : (parseFloat(cashReceived) > 0 || (cart.amount_paid !== undefined && cart.amount_paid > 0))
+                                                    ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                                    : 'bg-rose-100 text-rose-800 border-rose-300'
                                                 }`}>
                                                 {remainingBalance <= 0 ? 'PAID' : ((parseFloat(cashReceived) > 0 || (cart.amount_paid !== undefined && cart.amount_paid > 0)) ? 'PARTIAL' : 'PENDING')}
                                             </span>
@@ -2087,8 +2253,8 @@ export default function POSPage() {
                                         <div className="text-right">
                                             <div className="text-[10px] text-gray-500 font-medium">{currentDue < 0 ? 'Advance Credit' : 'Current Balance'}</div>
                                             <div className={`font-bold text-xs font-mono ${currentDue < 0
-                                                    ? 'text-emerald-700'
-                                                    : (currentDue > 0 ? 'text-rose-600' : 'text-gray-800')
+                                                ? 'text-emerald-700'
+                                                : (currentDue > 0 ? 'text-rose-600' : 'text-gray-800')
                                                 }`}>
                                                 {currentDue < 0
                                                     ? `Rs. ${Math.abs(currentDue).toLocaleString()} (Cr)`
@@ -2236,8 +2402,8 @@ export default function POSPage() {
                                                     type="button"
                                                     onClick={() => handleCashReceivedChange(netAmount.toString())}
                                                     className={`py-1.5 px-2 rounded-lg text-[10.5px] font-bold transition-all flex items-center justify-center gap-1 cursor-pointer border ${parseFloat(cashReceived) >= netAmount && netAmount > 0
-                                                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                                                            : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100 hover:border-emerald-500'
+                                                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                                        : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100 hover:border-emerald-500'
                                                         }`}
                                                 >
                                                     <span>✓ Full Paid</span>
@@ -2246,8 +2412,8 @@ export default function POSPage() {
                                                     type="button"
                                                     onClick={() => handleCashReceivedChange(parseFloat(cart.originalAmountPaid || 0).toString())}
                                                     className={`py-1.5 px-2 rounded-lg text-[10.5px] font-bold transition-all flex items-center justify-center gap-1 cursor-pointer border ${parseFloat(cashReceived) === parseFloat(cart.originalAmountPaid || 0) && parseFloat(cashReceived) < netAmount
-                                                            ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
-                                                            : 'bg-white text-amber-900 border-amber-300 hover:bg-amber-50'
+                                                        ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                                                        : 'bg-white text-amber-900 border-amber-300 hover:bg-amber-50'
                                                         }`}
                                                     title={`Keep previously paid Rs. ${parseFloat(cart.originalAmountPaid || 0).toLocaleString()} and leave remaining Rs. ${(netAmount - parseFloat(cart.originalAmountPaid || 0)).toLocaleString()} as pending due`}
                                                 >
@@ -2257,8 +2423,8 @@ export default function POSPage() {
                                                     type="button"
                                                     onClick={() => handleCashReceivedChange('0')}
                                                     className={`py-1.5 px-2 rounded-lg text-[10.5px] font-bold transition-all flex items-center justify-center gap-1 cursor-pointer border ${parseFloat(cashReceived) === 0 || cashReceived === '0' || !cashReceived
-                                                            ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                                                            : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100 hover:border-rose-500'
+                                                        ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                                                        : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100 hover:border-rose-500'
                                                         }`}
                                                 >
                                                     <span>❌ 0 Paid (All Due)</span>
@@ -2270,8 +2436,8 @@ export default function POSPage() {
                                                     type="button"
                                                     onClick={() => handleCashReceivedChange(netAmount.toString())}
                                                     className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer border ${parseFloat(cashReceived) >= netAmount && netAmount > 0
-                                                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                                                            : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100 hover:border-emerald-500'
+                                                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                                        : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100 hover:border-emerald-500'
                                                         }`}
                                                 >
                                                     <span>✓ Paid (Rs. {netAmount.toLocaleString()})</span>
@@ -2280,8 +2446,8 @@ export default function POSPage() {
                                                     type="button"
                                                     onClick={() => handleCashReceivedChange('0')}
                                                     className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer border ${parseFloat(cashReceived) === 0 || cashReceived === '0' || !cashReceived
-                                                            ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                                                            : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100 hover:border-rose-500'
+                                                        ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                                                        : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100 hover:border-rose-500'
                                                         }`}
                                                 >
                                                     <span>⏳ Pending (Rs. 0)</span>
@@ -2316,8 +2482,8 @@ export default function POSPage() {
                                         <div className="flex justify-between text-[10px] text-gray-500 pt-1 border-t border-gray-200">
                                             <span>New Running Balance:</span>
                                             <span className={`font-bold font-mono ${(currentDue + remainingBalance) < 0
-                                                    ? 'text-emerald-700'
-                                                    : ((currentDue + remainingBalance) > 0 ? 'text-rose-600' : 'text-gray-800')
+                                                ? 'text-emerald-700'
+                                                : ((currentDue + remainingBalance) > 0 ? 'text-rose-600' : 'text-gray-800')
                                                 }`}>
                                                 {(currentDue + remainingBalance) < 0
                                                     ? `Rs. -${Math.abs(currentDue + remainingBalance).toLocaleString()} (Advance)`
@@ -2436,10 +2602,10 @@ export default function POSPage() {
                                                 <div className="flex justify-between md:justify-end md:gap-4 items-center">
                                                     <span className="font-semibold text-gray-600 text-[11px]">Payment Status:</span>
                                                     <span className={`px-2.5 py-0.5 rounded-md text-[10.5px] font-black uppercase tracking-wider border shadow-2xs ${remainingBalance <= 0
-                                                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                                            : (parseFloat(cashReceived) > 0 || (cart.amount_paid !== undefined && cart.amount_paid > 0))
-                                                                ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                                                : 'bg-rose-100 text-rose-800 border-rose-300'
+                                                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                                        : (parseFloat(cashReceived) > 0 || (cart.amount_paid !== undefined && cart.amount_paid > 0))
+                                                            ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                                            : 'bg-rose-100 text-rose-800 border-rose-300'
                                                         }`}>
                                                         {remainingBalance <= 0 ? 'PAID' : ((parseFloat(cashReceived) > 0 || (cart.amount_paid !== undefined && cart.amount_paid > 0)) ? 'PARTIAL' : 'PENDING')}
                                                     </span>

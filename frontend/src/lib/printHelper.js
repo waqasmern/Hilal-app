@@ -532,7 +532,7 @@ export function generateThermalReceiptHtml(inv, settings = {}, cashierName = '',
                 <img src="${shopLogo}" alt="Shop Logo" class="logo-img" style="max-height: ${logoHeight}px; max-width: ${logoWidth}px; object-fit: contain;" />
             </div>
         ` : ''}
-        <div style="font-size: 14px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.5px; line-height: 1.2;">
+        <div style="font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; line-height: 1.2;">
             ${shopName}
         </div>
         ${shopAddress ? `<div style="font-size: 10px; font-weight: bold; line-height: 1.2; margin-top: 2px;">${shopAddress}</div>` : ''}
@@ -604,19 +604,19 @@ export function generateThermalReceiptHtml(inv, settings = {}, cashierName = '',
         return `
                     <tr style="vertical-align: top; border-bottom: 1px solid #000000;">
                         <td style="padding: 3.5px 1px 3.5px 0; text-align: left; border: none;">
-                            <div class="item-title" style="font-size: 9.5px; font-weight: 900; line-height: 1.2; word-break: break-word;">${it.product_name}</div>
+                            <div class="item-title" style="font-size: 9.5px; font-weight: 700; line-height: 1.2; word-break: break-word;">${it.product_name}</div>
                             ${hasSub ? `<div class="item-sub" style="font-size: 8px; font-weight: 700; margin-top: 1px;">${variantText}${packageDetail}</div>` : ''}
                         </td>
-                        <td style="padding: 3.5px 1px; text-align: center; font-size: 8.5px; font-weight: 800; white-space: nowrap; color: #000000; border: none;">
+                        <td style="padding: 3.5px 1px; text-align: center; font-size: 9px; font-weight: 700; white-space: nowrap; color: #000000; border: none;">
                             ${qtyCol}
                         </td>
-                        <td style="padding: 3.5px 2px; text-align: right; font-size: 8.5px; font-weight: 800; color: #000000; border: none;">
+                        <td style="padding: 3.5px 2px; text-align: right; font-size: 9px; font-weight: 700; color: #000000; border: none;">
                             ${Number(it.price).toFixed(0)}
                         </td>
-                        <td style="padding: 3.5px 1px; text-align: center; font-size: 8.5px; font-weight: 800; color: #000000; border: none;">
+                        <td style="padding: 3.5px 1px; text-align: center; font-size: 9px; font-weight: 700; color: #000000; border: none;">
                             ${itDiscount > 0 ? Number(itDiscount).toFixed(0) : '0'}
                         </td>
-                        <td style="padding: 3.5px 2px 3.5px 1px; text-align: right; font-size: 9.5px; font-weight: 900; color: #000000; border: none;">
+                        <td style="padding: 3.5px 2px 3.5px 1px; text-align: right; font-size: 9.5px; font-weight: 700; color: #000000; border: none;">
                             ${Number(it.total).toFixed(0)}
                         </td>
                     </tr>

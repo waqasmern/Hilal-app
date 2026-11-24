@@ -842,9 +842,10 @@ app.get('/api/inventory/stock', (req, res) => {
             LOWER(v.variant_name) LIKE ? OR 
             LOWER(v.sku) LIKE ? OR 
             LOWER(v.barcode) LIKE ? OR 
-            LOWER(c.name) LIKE ?
+            LOWER(c.name) LIKE ? OR
+            EXISTS (SELECT 1 FROM product_packagings pp WHERE pp.variant_id = v.id AND LOWER(pp.barcode) LIKE ?)
         )`);
-        params.push(q, q, q, q, q);
+        params.push(q, q, q, q, q, q);
     }
 
     if (category && category !== 'ALL') {
@@ -1318,24 +1319,66 @@ app.post('/api/sales', authenticateToken, (req, res) => {
         effectiveCustomerId = resolvedCustId;
 
         db.serialize(() => {
-            // If Customer is credit selling, check credit limit!
-            if (effectiveCustomerId && remainingBalance > 0) {
-                db.get("SELECT credit_limit, balance FROM customers WHERE id = ?", [effectiveCustomerId], (err, customer) => {
-                    if (customer && customer.credit_limit > 0) {
-                        const availableCredit = customer.credit_limit - customer.balance;
-                        if (remainingBalance > availableCredit && req.user.role !== 'admin' && !req.body.admin_override) {
-                            return res.status(400).json({ 
-                                error: 'CREDIT_LIMIT_EXCEEDED', 
-                                message: `Credit limit exceeded! Available credit: Rs. ${availableCredit.toLocaleString()}, required: Rs. ${remainingBalance.toLocaleString()}`,
-                                availableCredit,
-                                requiredCredit: remainingBalance
-                            });
-                        }
+            // Check prevent_zero_stock_sales setting
+            db.get("SELECT value FROM settings WHERE key = 'prevent_zero_stock_sales'", [], (settingErr, settingRow) => {
+                const preventZeroStock = settingRow && String(settingRow.value).toLowerCase() === 'true';
+
+                if (preventZeroStock) {
+                    const variantIds = items.map(it => it.variant_id).filter(Boolean);
+                    if (variantIds.length > 0) {
+                        const placeholders = variantIds.map(() => '?').join(',');
+                        return db.all(`SELECT id, current_stock FROM product_variants WHERE id IN (${placeholders})`, variantIds, (stkErr, stockRows) => {
+                            if (stkErr) return res.status(500).json({ error: stkErr.message });
+                            const stockMap = new Map();
+                            (stockRows || []).forEach(r => stockMap.set(r.id, parseFloat(r.current_stock) || 0));
+
+                            for (const it of items) {
+                                const available = stockMap.has(it.variant_id) ? stockMap.get(it.variant_id) : 0;
+                                const factor = parseFloat(it.conversion_factor) || 1;
+                                const required = (parseFloat(it.quantity) || 0) * factor;
+
+                                if (available <= 0) {
+                                    return res.status(400).json({
+                                        error: 'ZERO_STOCK_BLOCKED',
+                                        message: `Cannot sell "${it.product_name || 'Item'}". Item has 0 stock in warehouse. Zero-stock sales are blocked in Settings.`
+                                    });
+                                }
+                                if (required > available) {
+                                    return res.status(400).json({
+                                        error: 'INSUFFICIENT_STOCK',
+                                        message: `Cannot sell "${it.product_name || 'Item'}". Only ${available} units available in warehouse, but ${required} requested. Zero-stock sales are blocked in Settings.`
+                                    });
+                                }
+                            }
+
+                            proceedToCustomerCreditCheck();
+                        });
                     }
+                }
+
+                proceedToCustomerCreditCheck();
+            });
+
+            function proceedToCustomerCreditCheck() {
+                // If Customer is credit selling, check credit limit!
+                if (effectiveCustomerId && remainingBalance > 0) {
+                    db.get("SELECT credit_limit, balance FROM customers WHERE id = ?", [effectiveCustomerId], (err, customer) => {
+                        if (customer && customer.credit_limit > 0) {
+                            const availableCredit = customer.credit_limit - customer.balance;
+                            if (remainingBalance > availableCredit && req.user.role !== 'admin' && !req.body.admin_override) {
+                                return res.status(400).json({ 
+                                    error: 'CREDIT_LIMIT_EXCEEDED', 
+                                    message: `Credit limit exceeded! Available credit: Rs. ${availableCredit.toLocaleString()}, required: Rs. ${remainingBalance.toLocaleString()}`,
+                                    availableCredit,
+                                    requiredCredit: remainingBalance
+                                });
+                            }
+                        }
+                        executeSaleProcess();
+                    });
+                } else {
                     executeSaleProcess();
-                });
-            } else {
-                executeSaleProcess();
+                }
             }
 
             function executeSaleProcess() {
@@ -4615,7 +4658,7 @@ app.put('/api/settings', authenticateToken, requireAdmin, (req, res) => {
     });
 });
 
-// TODO: Remove before production - clears all sales, returns, ledgers, and payments for clean testing
+// Clears all sales, returns, purchases, ledgers, payments, and resets inventory stock to 0 while keeping products, customers, suppliers, settings
 app.post('/api/admin/clear-transactions', authenticateToken, requireAdmin, (req, res) => {
     db.serialize(() => {
         db.run("BEGIN TRANSACTION");
@@ -4623,21 +4666,29 @@ app.post('/api/admin/clear-transactions', authenticateToken, requireAdmin, (req,
         db.run("DELETE FROM sale_returns");
         db.run("DELETE FROM sale_items");
         db.run("DELETE FROM sales");
+        db.run("DELETE FROM purchase_return_items");
+        db.run("DELETE FROM purchase_returns");
+        db.run("DELETE FROM purchase_items");
+        db.run("DELETE FROM purchases");
         db.run("DELETE FROM customer_ledger");
         db.run("DELETE FROM supplier_ledger");
         db.run("DELETE FROM payments");
+        db.run("DELETE FROM expenses");
         db.run("DELETE FROM cash_registers");
-        db.run("DELETE FROM stock_movements WHERE reference_type IN ('SALE', 'SALE_RETURN')");
-        db.run("UPDATE customers SET balance = 0");
-        db.run("UPDATE suppliers SET balance = 0");
-        db.run("DELETE FROM sqlite_sequence WHERE name IN ('sales', 'sale_items', 'sale_returns', 'sale_return_items', 'customer_ledger', 'supplier_ledger', 'payments', 'cash_registers')");
+        db.run("DELETE FROM stock_movements");
+        db.run("DELETE FROM sync_queue WHERE entity_name IN ('sales', 'purchases', 'payments', 'customer_ledger', 'supplier_ledger', 'expenses', 'stock_movements')");
+        db.run("UPDATE customers SET balance = 0, opening_balance = 0");
+        db.run("UPDATE suppliers SET balance = 0, opening_balance = 0");
+        db.run("UPDATE inventory_stock SET quantity = 0, loose_quantity = 0, updated_at = datetime('now', 'localtime')");
+        db.run("UPDATE product_variants SET current_stock = 0");
+        db.run("DELETE FROM sqlite_sequence WHERE name IN ('sales', 'sale_items', 'sale_returns', 'sale_return_items', 'purchases', 'purchase_items', 'purchase_returns', 'purchase_return_items', 'customer_ledger', 'supplier_ledger', 'payments', 'expenses', 'cash_registers', 'stock_movements')");
         db.run("COMMIT", (err) => {
             if (err) {
                 db.run("ROLLBACK");
                 return res.status(500).json({ error: err.message });
             }
-            logAudit(req.user?.id || 1, req.user?.username || 'admin', 'CLEAR_TRANSACTIONS', 'sales', null, 'Cleared all sales, returns, ledgers, and payments');
-            res.json({ success: true, message: 'All sales, ledgers, and payments cleared successfully.' });
+            logAudit(req.user?.id || 1, req.user?.username || 'admin', 'CLEAR_TRANSACTIONS', 'sales', null, 'Cleared all test transactions, sales, returns, purchases, ledgers, payments, and reset inventory stock to 0');
+            res.json({ success: true, message: 'All sales, returns, purchases, ledgers, and payments cleared, and inventory stock reset to 0 successfully.' });
         });
     });
 });

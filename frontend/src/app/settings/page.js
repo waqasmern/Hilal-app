@@ -50,7 +50,8 @@ export default function SettingsPage() {
         auto_print_sale: 'false',
         auto_print_format: 'a4',
         default_print_format: 'a4',
-        auto_scale_item_discount: 'true'
+        auto_scale_item_discount: 'true',
+        prevent_zero_stock_sales: 'false'
     });
 
     const [saving, setSaving] = useState(false);
@@ -125,7 +126,7 @@ export default function SettingsPage() {
             const data = await res.json();
             if (res.ok && data.success) {
                 setConfirmClearModalOpen(false);
-                showAlert('Transactions Cleared', 'All sales, returns, ledgers, and payments have been cleared.', 'success');
+                showAlert('Data & Stock Cleared', 'All sales, returns, purchases, ledgers, and payments have been cleared, and inventory stock has been reset to 0.', 'success');
             } else {
                 showAlert('Clear Failed', data.error || 'Failed to clear transactions.', 'error');
             }
@@ -933,6 +934,50 @@ export default function SettingsPage() {
                                     className="w-full p-2 border border-gray-300 rounded-lg font-medium text-xs focus:ring-1 focus:ring-gray-900 outline-none"
                                 />
                             </div>
+                        </div>
+                    </div>
+
+                    {/* POS INVENTORY SALES CONTROL: PREVENT ZERO STOCK SALES */}
+                    <div className="p-3.5 rounded-xl border border-gray-200 bg-gray-50/60 space-y-3 shadow-2xs">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="space-y-0.5">
+                                <div className="flex items-center gap-2">
+                                    <span className="font-bold text-xs text-gray-900">
+                                        Prevent / Block Zero Stock Sales
+                                    </span>
+                                    {settings.prevent_zero_stock_sales === 'true' ? (
+                                        <span className="px-2 py-0.5 bg-rose-100 text-rose-800 text-[10px] font-black rounded border border-rose-200 shadow-2xs">
+                                            ACTIVE (CANNOT SELL 0 STOCK)
+                                        </span>
+                                    ) : (
+                                        <span className="px-2 py-0.5 bg-gray-100 text-gray-600 text-[10px] font-extrabold rounded">
+                                            OFF (NEGATIVE SALES ALLOWED)
+                                        </span>
+                                    )}
+                                </div>
+                                <p className="text-[11.5px] text-gray-500 max-w-xl">
+                                    When turned <strong>ON (True)</strong>, products with 0 stock cannot be sold or added in POS. When turned <strong>OFF (False)</strong>, cashiers can sell products even with 0 or negative stock.
+                                </p>
+                            </div>
+
+                            <button
+                                type="button"
+                                onClick={() => setSettings(prev => ({
+                                    ...prev,
+                                    prevent_zero_stock_sales: prev.prevent_zero_stock_sales === 'true' ? 'false' : 'true'
+                                }))}
+                                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                                    settings.prevent_zero_stock_sales === 'true' ? 'bg-rose-600' : 'bg-gray-300'
+                                }`}
+                                role="switch"
+                                aria-checked={settings.prevent_zero_stock_sales === 'true'}
+                            >
+                                <span
+                                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                                        settings.prevent_zero_stock_sales === 'true' ? 'translate-x-5' : 'translate-x-0'
+                                    }`}
+                                />
+                            </button>
                         </div>
                     </div>
 
@@ -1798,7 +1843,7 @@ export default function SettingsPage() {
                         </span>
                     </div>
                     <p className="text-[11px] text-rose-700">
-                        Clears all sales, returns, customer/supplier ledgers, and payments while keeping products, stock, customers, and settings.
+                        Clears all sales, returns, purchases, customer/supplier ledgers, and payments, and resets all inventory stock to 0 while keeping products, categories, customers, suppliers, and settings intact.
                     </p>
                 </div>
                 <button
@@ -1807,7 +1852,7 @@ export default function SettingsPage() {
                     disabled={clearingTransactions}
                     className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs shadow-xs transition-all cursor-pointer disabled:opacity-50 shrink-0"
                 >
-                    Clear All Sales, Ledgers &amp; Payments
+                    Clear All Transactions &amp; Reset Stock
                 </button>
             </div>
 
@@ -1815,9 +1860,9 @@ export default function SettingsPage() {
                 <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
                     <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-rose-200">
                         <div className="space-y-1">
-                            <h3 className="font-extrabold text-rose-800 text-sm">Confirm Clear All Transactions</h3>
+                            <h3 className="font-extrabold text-rose-800 text-sm">Confirm Clear Test Data &amp; Reset Stock</h3>
                             <p className="text-xs text-gray-600">
-                                This will permanently delete all <strong>sales, sales returns, customer &amp; supplier ledgers, and payments</strong>, and reset all customer/supplier balances to <strong>Rs. 0</strong>. Products, stock, and settings will not be deleted.
+                                This will permanently delete all <strong>sales, sales returns, purchases, customer &amp; supplier ledgers, and payments</strong>, reset all customer &amp; supplier balances to <strong>Rs. 0</strong>, and reset <strong>all product inventory stock to 0</strong>. Products, categories, units, and settings will not be deleted.
                             </p>
                         </div>
                         <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">

@@ -1,7 +1,9 @@
 'use client';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useSelector } from 'react-redux';
 import CustomModalAlert from '../components/CustomModalAlert';
 import { apiUrl, resolveMediaUrl } from '../../lib/api';
+import { renderCode39ToCanvas, generateCode39Svg, printBarcodeStickers, playBarcodeBeep, BARCODE_SIZES, generateProductStickerCanvas } from '../../lib/barcodeGenerator';
 import {
     IconPlus, IconClose, IconInventory, IconSuppliers,
     IconProducts, IconCheck, IconWarning, IconSearch,
@@ -9,7 +11,8 @@ import {
     IconReceipt, IconEdit, IconTrash, IconDotsVertical,
     IconBox, IconBolt, IconLayers, IconPackage, IconTag,
     IconBarcode, IconArrowRight, IconSparkles, IconSpinner,
-    IconChevronLeft, IconChevronRight, IconChevronDoubleLeft, IconChevronDoubleRight
+    IconChevronLeft, IconChevronRight, IconChevronDoubleLeft, IconChevronDoubleRight,
+    IconDownload
 } from '../components/Icons';
 
 function getPageNumbers(current, total) {
@@ -64,6 +67,21 @@ export default function InventoryPage() {
     const [adjustmentModalOpen, setAdjustmentModalOpen] = useState(false);
     const [movementsModalOpen, setMovementsModalOpen] = useState(false);
     const [actionModalItem, setActionModalItem] = useState(null);
+
+    // Global Redux Settings for Shop Profile & Printing
+    const settings = useSelector(state => state?.settings || {});
+
+    // Barcode Sticker Print Modal State
+    const [barcodeModalItem, setBarcodeModalItem] = useState(null);
+    const [barcodeSelectedPackId, setBarcodeSelectedPackId] = useState('');
+    const [barcodeSize, setBarcodeSize] = useState('small'); // 'micro' (25x15mm) | 'mini' (30x20mm) | 'small' (38x25mm) | 'standard' (50x30mm)
+    const [barcodeCopies, setBarcodeCopies] = useState(10);
+    const [barcodeLayout, setBarcodeLayout] = useState('dual'); // 'dual' (2-in-a-row 38x25mm) | 'single' (50x30mm)
+    const [barcodeRotate90, setBarcodeRotate90] = useState(false);
+    const [barcodePrinting, setBarcodePrinting] = useState(false);
+    const [barcodeFeedback, setBarcodeFeedback] = useState(null);
+    const barcodeCanvasRef = useRef(null);
+    const [inventoryScanToast, setInventoryScanToast] = useState(null);
 
     // Direct Add Stock (Without Supplier) State
     const [addStockModalOpen, setAddStockModalOpen] = useState(false);
@@ -1084,6 +1102,197 @@ export default function InventoryPage() {
         return () => window.removeEventListener('app:synced', handleSyncEvent);
     }, [currentPage, pageSize, searchQuery, selectedCategoryFilter, stockStatusFilter]);
 
+    // ─────────────────────────────────────────────────────────────
+    // HARDWARE BARCODE SCANNER LISTENER FOR INVENTORY SEARCH
+    // ─────────────────────────────────────────────────────────────
+    useEffect(() => {
+        let buffer = '';
+        let lastKeyTime = Date.now();
+
+        const handleScannerKeyDown = (e) => {
+            const activeEl = document.activeElement;
+            const isTyping = activeEl && (
+                activeEl.tagName === 'INPUT' ||
+                activeEl.tagName === 'TEXTAREA' ||
+                activeEl.isContentEditable
+            );
+
+            const now = Date.now();
+            const timeDiff = now - lastKeyTime;
+            lastKeyTime = now;
+
+            // Scanner terminates sequence with Enter key
+            if (e.key === 'Enter') {
+                if (buffer.length >= 3) {
+                    e.preventDefault();
+                    const scanned = buffer.trim();
+                    buffer = '';
+                    handleInventoryBarcodeScanned(scanned);
+                    return;
+                }
+                buffer = '';
+            } else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+                if (timeDiff > 70 && isTyping) {
+                    buffer = e.key;
+                } else if (timeDiff > 130 && !isTyping) {
+                    buffer = e.key;
+                } else {
+                    buffer += e.key;
+                }
+            }
+        };
+
+        window.addEventListener('keydown', handleScannerKeyDown);
+        return () => window.removeEventListener('keydown', handleScannerKeyDown);
+    }, [stocks]);
+
+    const handleInventoryBarcodeScanned = (scannedCode) => {
+        if (!scannedCode) return;
+        playBarcodeBeep(true);
+        setSearchQuery(scannedCode);
+        setCurrentPage(1);
+        setInventoryScanToast({
+            type: 'success',
+            message: `✓ Scanned Barcode: "${scannedCode}" - Searching catalog...`
+        });
+        setTimeout(() => setInventoryScanToast(null), 3500);
+    };
+
+    // ─────────────────────────────────────────────────────────────
+    // BARCODE PRINTING ENGINE & MODAL HANDLERS
+    // ─────────────────────────────────────────────────────────────
+    const handleOpenBarcodeModal = (item) => {
+        if (!item) return;
+        setBarcodeModalItem(item);
+        const packs = item.packagings || [];
+        const defaultPack = packs.find(p => p.conversion_factor === 1) || packs[0] || null;
+        setBarcodeSelectedPackId(defaultPack ? String(defaultPack.packaging_type_id || defaultPack.id) : '');
+        setBarcodeCopies(10);
+        setBarcodeFeedback(null);
+    };
+
+    const selectedBarcodePack = useMemo(() => {
+        if (!barcodeModalItem) return null;
+        const packs = barcodeModalItem.packagings || [];
+        return packs.find(p => String(p.packaging_type_id || p.id) === String(barcodeSelectedPackId)) || packs[0] || null;
+    }, [barcodeModalItem, barcodeSelectedPackId]);
+
+    const activeBarcodeText = useMemo(() => {
+        if (!barcodeModalItem) return '000000';
+        return (
+            selectedBarcodePack?.barcode ||
+            barcodeModalItem.variant_barcode ||
+            barcodeModalItem.barcode ||
+            barcodeModalItem.sku ||
+            String(barcodeModalItem.variant_id)
+        ).toUpperCase().trim();
+    }, [barcodeModalItem, selectedBarcodePack]);
+
+    useEffect(() => {
+        if (barcodeModalItem && barcodeCanvasRef.current) {
+            renderCode39ToCanvas(barcodeCanvasRef.current, activeBarcodeText, barcodeSize);
+        }
+    }, [barcodeModalItem, activeBarcodeText, barcodeSize]);
+
+    const handlePrintBarcodeStickerSubmit = async (copiesToPrint = barcodeCopies) => {
+        if (!barcodeModalItem) return;
+        const copies = Math.min(200, Math.max(1, parseInt(copiesToPrint, 10) || 1));
+        setBarcodePrinting(true);
+        setBarcodeFeedback({ type: 'loading', message: `Sending ${copies} barcode sticker(s) to printer...` });
+
+        const price = selectedBarcodePack?.selling_price || barcodeModalItem.selling_price || 0;
+        const packName = selectedBarcodePack?.packaging_name || barcodeModalItem.unit_symbol || barcodeModalItem.unit_name || 'Piece';
+
+        try {
+            const res = await printBarcodeStickers({
+                productName: barcodeModalItem.product_name,
+                packagingName: packName,
+                barcode: activeBarcodeText,
+                price,
+                quantity: copies,
+                sizeKey: barcodeSize,
+                layoutMode: barcodeLayout,
+                rotate90: barcodeRotate90
+            }, settings);
+
+            if (res.success) {
+                setBarcodeFeedback({
+                    type: 'success',
+                    message: `✓ ${copies} Barcode sticker(s) sent to printer!`
+                });
+                setTimeout(() => setBarcodeFeedback(null), 4000);
+            } else {
+                setBarcodeFeedback({
+                    type: 'error',
+                    message: res.error || 'Printing failed'
+                });
+                setTimeout(() => setBarcodeFeedback(null), 5000);
+            }
+        } catch (err) {
+            setBarcodeFeedback({
+                type: 'error',
+                message: err.message || 'Printing error'
+            });
+            setTimeout(() => setBarcodeFeedback(null), 5000);
+        } finally {
+            setBarcodePrinting(false);
+        }
+    };
+
+    const handleDownloadProductSticker = (item = barcodeModalItem, sizeKey = barcodeSize) => {
+        if (!item) return;
+        const price = selectedBarcodePack?.selling_price || item.selling_price || 0;
+        const packName = selectedBarcodePack?.packaging_name || item.unit_symbol || item.unit_name || 'Piece';
+        const canvas = generateProductStickerCanvas({
+            productName: item.product_name,
+            packagingName: packName,
+            barcode: activeBarcodeText,
+            price,
+            shopName: settings.shop_name || 'HILAL FOODS SOLUTIONS',
+            sizeKey
+        });
+        const link = document.createElement('a');
+        link.download = `Product_Sticker_${(item.product_name || 'Item').replace(/\s+/g, '_')}_${activeBarcodeText}_${sizeKey}.png`;
+        link.href = canvas.toDataURL('image/png');
+        link.click();
+    };
+
+    const handleDownloadBarcodeOnly = (item = barcodeModalItem, sizeKey = barcodeSize) => {
+        if (!item || !barcodeCanvasRef.current) return;
+        const canvas = document.createElement('canvas');
+        renderCode39ToCanvas(canvas, activeBarcodeText, sizeKey);
+        const link = document.createElement('a');
+        link.download = `Barcode_${(item.product_name || 'Item').replace(/\s+/g, '_')}_${activeBarcodeText}_${sizeKey}.png`;
+        link.href = canvas.toDataURL('image/png');
+        link.click();
+    };
+
+    const handleDownloadStickerPng = () => {
+        handleDownloadProductSticker(barcodeModalItem, barcodeSize);
+    };
+
+    const handleQuickPrintSingleSticker = async (item) => {
+        if (!item) return;
+        const defaultPack = item.packagings?.[0];
+        const bc = (defaultPack?.barcode || item.variant_barcode || item.barcode || item.sku || String(item.variant_id)).toUpperCase().trim();
+        const price = defaultPack?.selling_price || item.selling_price || 0;
+        const packName = defaultPack?.packaging_name || item.unit_symbol || item.unit_name || 'Piece';
+
+        try {
+            await printBarcodeStickers({
+                productName: item.product_name,
+                packagingName: packName,
+                barcode: bc,
+                price,
+                quantity: 1,
+                layoutMode: 'dual'
+            }, settings);
+            showAlert('Barcode Printed', `Sent 1 barcode sticker for "${item.product_name}" to printer.`, 'success');
+        } catch (err) {
+            showAlert('Print Error', err.message, 'error');
+        }
+    };
+
     const fetchKpis = async () => {
         try {
             const res = await fetch(apiUrl('/api/inventory/kpis'));
@@ -2101,17 +2310,17 @@ export default function InventoryPage() {
                 </div>
 
                 {/* 2. DESKTOP / TABLET DATA TABLE (VISIBLE ON md+ SCREENS) */}
-                <div className="hidden md:block overflow-x-auto w-full p-3 sm:p-4">
-                    <table className="w-full text-left text-xs border-separate border-spacing-y-2.5">
+                <div className="hidden md:block overflow-x-auto w-full p-2 sm:p-3">
+                    <table className="w-full text-left text-xs border-separate border-spacing-y-1">
                         <thead>
-                            <tr className="text-gray-500 font-bold uppercase tracking-wider text-[10px]">
-                                <th className="pb-1 px-3.5 min-w-[190px]">Product</th>
-                                <th className="pb-1 px-3.5 min-w-[140px] text-center">Current Stock</th>
-                                <th className="pb-1 px-3.5 min-w-[260px]">Packaging & Rates</th>
-                                <th className="pb-1 px-3.5 min-w-[105px] text-center">Min / Reorder</th>
-                                <th className="pb-1 px-3.5 min-w-[110px] text-right">Valuation</th>
-                                <th className="pb-1 px-3.5 min-w-[100px] text-center">Status</th>
-                                <th className="pb-1 px-2.5 w-16 min-w-[64px] text-center">Actions</th>
+                            <tr className="text-gray-500 font-bold uppercase tracking-wider text-[9.5px]">
+                                <th className="pb-1 px-2.5 min-w-[170px]">Product</th>
+                                <th className="pb-1 px-2 text-center min-w-[120px]">Current Stock</th>
+                                <th className="pb-1 px-2.5 min-w-[320px]">Packaging & Rates</th>
+                                <th className="pb-1 px-2 text-center min-w-[90px]">Min / Reorder</th>
+                                <th className="pb-1 px-2 text-right min-w-[95px]">Valuation</th>
+                                <th className="pb-1 px-2 text-center min-w-[85px]">Status</th>
+                                <th className="pb-1 px-2 w-12 min-w-[48px] text-center">Actions</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -2133,43 +2342,43 @@ export default function InventoryPage() {
                                     return (
                                         <tr
                                             key={item.variant_id}
-                                            className="bg-white hover:bg-blue-50/20 transition-all duration-200 group shadow-[0_2px_8px_rgba(0,0,0,0.04)] hover:shadow-[0_6px_18px_rgba(0,0,0,0.07)]"
+                                            className="bg-white hover:bg-blue-50/20 transition-all duration-150 group shadow-[0_1px_4px_rgba(0,0,0,0.03)] hover:shadow-[0_3px_10px_rgba(0,0,0,0.06)]"
                                         >
                                             {/* Column 1: Product & SKU */}
-                                            <td className="py-3 px-3.5 bg-white group-hover:bg-blue-50/20 border-y border-l border-gray-200/80 group-hover:border-blue-200/80 rounded-l-xl transition-all duration-150">
-                                                <div className="flex items-start gap-2.5">
+                                            <td className="py-1.5 px-2.5 bg-white group-hover:bg-blue-50/20 border-y border-l border-gray-200/80 group-hover:border-blue-200/80 rounded-l-xl transition-all duration-150">
+                                                <div className="flex items-center gap-2">
                                                     {item.image ? (
                                                         <img
                                                             src={resolveMediaUrl(item.image)}
                                                             alt={item.product_name}
-                                                            className="w-10 h-10 rounded-lg object-cover border border-gray-200 shrink-0 mt-0.5 shadow-2xs"
+                                                            className="w-7 h-7 rounded-md object-cover border border-gray-200 shrink-0 shadow-2xs"
                                                             loading="lazy"
                                                             onError={(e) => { e.target.style.display = 'none'; }}
                                                         />
                                                     ) : (
-                                                        <div className="w-10 h-10 rounded-lg bg-gray-100 border border-gray-200 flex items-center justify-center text-gray-300 shrink-0 mt-0.5">
-                                                            <IconBox className="w-5 h-5 opacity-40" />
+                                                        <div className="w-7 h-7 rounded-md bg-gray-100 border border-gray-200 flex items-center justify-center text-gray-300 shrink-0">
+                                                            <IconBox className="w-3.5 h-3.5 opacity-40" />
                                                         </div>
                                                     )}
-                                                    <div className="space-y-1 min-w-0">
-                                                        <div className="font-bold text-gray-900 text-xs sm:text-[13px] leading-snug">
+                                                    <div className="min-w-0">
+                                                        <div className="font-bold text-gray-900 text-xs leading-tight truncate max-w-[200px]" title={item.product_name}>
                                                             {item.product_name}
                                                             {isNonStandardVariant && (
-                                                                <span className="text-[10px] text-blue-700 bg-blue-50 font-semibold px-1.5 py-0.5 rounded border border-blue-200/60 ml-1.5">
+                                                                <span className="text-[9px] text-blue-700 bg-blue-50 font-semibold px-1 py-0.2 rounded border border-blue-200/60 ml-1">
                                                                     {item.variant_name}
                                                                 </span>
                                                             )}
                                                         </div>
-                                                        <div className="flex items-center gap-1.5 flex-wrap">
-                                                            <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-[10px] font-semibold text-slate-700">
+                                                        <div className="flex items-center gap-1.5 mt-0.5">
+                                                            <span className="px-1.5 py-0.2 rounded bg-slate-100 border border-slate-200/80 text-[9px] font-semibold text-slate-700">
                                                                 {item.category_name}
                                                             </span>
                                                             {item.is_essential ? (
-                                                                <span className="px-1.5 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-[9.5px] font-black text-amber-900 flex items-center gap-0.5 shadow-2xs">
+                                                                <span className="px-1 py-0.2 rounded bg-amber-100 border border-amber-300 text-[8.5px] font-black text-amber-900 flex items-center gap-0.5">
                                                                     ★ Essential
                                                                 </span>
                                                             ) : null}
-                                                            <span className="text-[10px] text-gray-400 font-mono tracking-wider">
+                                                            <span className="text-[9px] text-gray-400 font-mono">
                                                                 {item.sku}
                                                             </span>
                                                         </div>
@@ -2178,17 +2387,17 @@ export default function InventoryPage() {
                                             </td>
 
                                             {/* Column 2: Current Stock */}
-                                            <td className="py-3 px-3.5 text-center bg-white group-hover:bg-blue-50/20 border-y border-gray-200/80 group-hover:border-blue-200/80 transition-all duration-150">
+                                            <td className="py-1.5 px-2 text-center bg-white group-hover:bg-blue-50/20 border-y border-gray-200/80 group-hover:border-blue-200/80 transition-all duration-150">
                                                 {(() => {
                                                     const stockInfo = formatStockBreakdown(item);
                                                     const badgeBg = isOut ? 'bg-rose-50/80 border-rose-200/70 text-rose-700' : isLow ? 'bg-amber-50/80 border-amber-200/70 text-amber-800' : 'bg-emerald-50/70 border-emerald-200/60 text-emerald-800';
                                                     return (
                                                         <div className="inline-flex flex-col items-center">
-                                                            <div className={`px-2.5 py-1 rounded-lg border font-black text-xs tracking-tight ${badgeBg}`}>
+                                                            <div className={`px-2 py-0.5 rounded-md border font-black text-[11px] tracking-tight ${badgeBg}`}>
                                                                 {stockInfo.hasBulk ? stockInfo.breakdownStr : `${Number(item.current_stock).toLocaleString()} ${item.unit_symbol || item.unit_name || 'Units'}`}
                                                             </div>
                                                             {stockInfo.hasBulk && (
-                                                                <div className="text-[9.5px] text-gray-400 font-medium mt-0.5">
+                                                                <div className="text-[8.5px] text-gray-400 font-medium leading-none mt-0.5">
                                                                     {Number(stockInfo.totalPcs).toLocaleString()} {stockInfo.unitName} total
                                                                 </div>
                                                             )}
@@ -2197,9 +2406,9 @@ export default function InventoryPage() {
                                                 })()}
                                             </td>
 
-                                            {/* Column 3: Packaging & Rates */}
-                                            <td className="py-3 px-3.5 bg-white group-hover:bg-blue-50/20 border-y border-gray-200/80 group-hover:border-blue-200/80 transition-all duration-150">
-                                                <div className="space-y-1">
+                                            {/* Column 3: Packaging & Rates (Horizontal, Space-Efficient) */}
+                                            <td className="py-1.5 px-2.5 bg-white group-hover:bg-blue-50/20 border-y border-gray-200/80 group-hover:border-blue-200/80 transition-all duration-150">
+                                                <div className="flex flex-wrap items-center gap-1.5">
                                                     {item.packagings && item.packagings.length > 0 ? (
                                                         item.packagings.map((pk, idx) => {
                                                             const pkCost = Number(pk.purchase_price || 0);
@@ -2208,92 +2417,95 @@ export default function InventoryPage() {
                                                             return (
                                                                 <div
                                                                     key={idx}
-                                                                    className="flex items-center justify-between gap-2.5 text-[10.5px] py-1 px-2 rounded-lg bg-slate-50/80 border border-slate-200/60 transition-colors"
+                                                                    className="inline-flex items-center gap-1.5 text-[9.5px] py-0.5 px-2 rounded-md bg-slate-50/90 border border-slate-200/70 whitespace-nowrap"
                                                                 >
-                                                                    <div className="flex items-center gap-1.5 min-w-[95px]">
+                                                                    <div className="flex items-center gap-1">
                                                                         <span className="font-bold text-gray-900">{pk.packaging_name}</span>
-                                                                        <span className="text-[9px] text-gray-500 font-mono bg-white px-1 py-0.2 rounded border border-gray-200">x{pk.conversion_factor}</span>
+                                                                        <span className="text-[8.5px] text-gray-500 font-mono bg-white px-1 rounded border border-gray-200">
+                                                                            x{pk.conversion_factor}
+                                                                        </span>
                                                                     </div>
-                                                                    <div className="flex items-center gap-2 text-right font-mono text-[10.5px] flex-wrap justify-end">
-                                                                        <span className="text-gray-500 text-[10px]">
-                                                                            Cost: <strong className="text-gray-700 font-semibold">Rs.{pkCost.toLocaleString()}</strong>
-                                                                        </span>
-                                                                        <span className="font-extrabold text-emerald-700 text-[11px] bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-200/60">
-                                                                            Sell: Rs.{pkSell.toLocaleString()}
-                                                                        </span>
-                                                                        <span
-                                                                            className={`font-extrabold text-[10.5px] px-1.5 py-0.2 rounded border ${pkProfit > 0
+                                                                    <span className="text-gray-300 font-light">|</span>
+                                                                    <span className="text-gray-500">
+                                                                        Cost: <strong className="text-gray-700 font-semibold font-mono">Rs.{pkCost.toLocaleString()}</strong>
+                                                                    </span>
+                                                                    <span className="text-gray-300 font-light">|</span>
+                                                                    <span className="font-extrabold text-emerald-700 font-mono bg-emerald-50 px-1 rounded border border-emerald-200/60">
+                                                                        Sell: Rs.{pkSell.toLocaleString()}
+                                                                    </span>
+                                                                    <span
+                                                                        className={`font-extrabold font-mono text-[9px] px-1 py-0.2 rounded border ${
+                                                                            pkProfit > 0
                                                                                 ? 'text-blue-700 bg-blue-50 border-blue-200/70'
                                                                                 : pkProfit < 0
-                                                                                    ? 'text-rose-700 bg-rose-50 border-rose-200/70'
-                                                                                    : 'text-gray-600 bg-gray-100 border-gray-200'
-                                                                                }`}
-                                                                            title={`Profit per ${pk.packaging_name}: Rs.${pkProfit.toLocaleString()}`}
-                                                                        >
-                                                                            Profit: {pkProfit > 0 ? `+Rs.${pkProfit.toLocaleString()}` : pkProfit < 0 ? `-Rs.${Math.abs(pkProfit).toLocaleString()}` : 'Rs.0'}
-                                                                        </span>
-                                                                    </div>
+                                                                                ? 'text-rose-700 bg-rose-50 border-rose-200/70'
+                                                                                : 'text-gray-600 bg-gray-100 border-gray-200'
+                                                                        }`}
+                                                                        title={`Profit per ${pk.packaging_name}: Rs.${pkProfit.toLocaleString()}`}
+                                                                    >
+                                                                        Profit: {pkProfit > 0 ? `+Rs.${pkProfit.toLocaleString()}` : pkProfit < 0 ? `-Rs.${Math.abs(pkProfit).toLocaleString()}` : 'Rs.0'}
+                                                                    </span>
                                                                 </div>
                                                             );
                                                         })
                                                     ) : (
-                                                        <span className="text-gray-400 text-[10.5px] italic">1 {item.unit_name || 'Piece'} (Standard)</span>
+                                                        <span className="text-gray-400 text-[10px] italic">1 {item.unit_name || 'Piece'} (Standard)</span>
                                                     )}
                                                 </div>
                                             </td>
 
                                             {/* Column 4: Min / Reorder */}
-                                            <td className="py-3 px-3.5 text-center bg-white group-hover:bg-blue-50/20 border-y border-gray-200/80 group-hover:border-blue-200/80 transition-all duration-150">
-                                                <div className="inline-flex items-center gap-1 font-bold text-xs text-gray-800 bg-gray-50/80 px-2 py-1 rounded-lg border border-gray-200/60">
+                                            <td className="py-1.5 px-2 text-center bg-white group-hover:bg-blue-50/20 border-y border-gray-200/80 group-hover:border-blue-200/80 transition-all duration-150">
+                                                <div className="inline-flex items-center gap-1 font-bold text-[11px] text-gray-800 bg-gray-50/80 px-1.5 py-0.5 rounded-md border border-gray-200/60 font-mono">
                                                     <span>{item.minimum_stock || 10}</span>
                                                     <span className="text-gray-300 font-normal">/</span>
                                                     <span className="text-amber-700 font-extrabold">{item.reorder_level || 20}</span>
                                                 </div>
-                                                <div className="text-[9px] text-gray-400 uppercase tracking-wider font-medium mt-0.5">
+                                                <div className="text-[8px] text-gray-400 uppercase tracking-wider font-medium leading-none mt-0.5">
                                                     Min / Reorder
                                                 </div>
                                             </td>
 
                                             {/* Column 5: Valuation */}
-                                            <td className="py-3 px-3.5 text-right bg-white group-hover:bg-blue-50/20 border-y border-gray-200/80 group-hover:border-blue-200/80 transition-all duration-150">
-                                                <div className="font-black text-xs sm:text-[13px] text-gray-900 font-mono tracking-tight">
+                                            <td className="py-1.5 px-2 text-right bg-white group-hover:bg-blue-50/20 border-y border-gray-200/80 group-hover:border-blue-200/80 transition-all duration-150">
+                                                <div className="font-bold text-xs text-gray-900 font-mono tracking-tight">
                                                     Rs. {Math.round(itemValuation).toLocaleString()}
                                                 </div>
-                                                <div className="text-[9px] text-gray-400 font-medium">
+                                                <div className="text-[8px] text-gray-400 font-medium leading-none mt-0.5">
                                                     At cost
                                                 </div>
                                             </td>
 
                                             {/* Column 6: Status */}
-                                            <td className="py-3 px-3.5 text-center bg-white group-hover:bg-blue-50/20 border-y border-gray-200/80 group-hover:border-blue-200/80 transition-all duration-150">
+                                            <td className="py-1.5 px-2 text-center bg-white group-hover:bg-blue-50/20 border-y border-gray-200/80 group-hover:border-blue-200/80 transition-all duration-150">
                                                 {isOut ? (
-                                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[6px] font-bold bg-rose-50 text-rose-700 border border-rose-200 shadow-2xs">
-                                                        <span className="w-1.5 h-1.5 rounded-full bg-rose-600 animate-pulse"></span>
+                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold bg-rose-50 text-rose-700 border border-rose-200 shadow-2xs whitespace-nowrap">
+                                                        <span className="w-1.5 h-1.5 rounded-full bg-rose-600 animate-pulse shrink-0"></span>
                                                         Out of Stock
                                                     </span>
                                                 ) : isLow ? (
-                                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 shadow-2xs">
-                                                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200 shadow-2xs whitespace-nowrap">
+                                                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
                                                         Low Stock
                                                     </span>
                                                 ) : (
-                                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 shadow-2xs">
-                                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 shadow-2xs whitespace-nowrap">
+                                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0"></span>
                                                         In Stock
                                                     </span>
                                                 )}
                                             </td>
 
                                             {/* Column 7: Actions */}
-                                            <td className="py-3 px-2.5 text-center bg-white group-hover:bg-blue-50/20 border-y border-r border-gray-200/80 group-hover:border-blue-200/80 rounded-r-xl transition-all duration-150">
+                                            <td className="py-1.5 px-2 text-center bg-white group-hover:bg-blue-50/20 border-y border-r border-gray-200/80 group-hover:border-blue-200/80 rounded-r-xl transition-all duration-150">
                                                 <div className="flex items-center justify-center">
                                                     <button
                                                         type="button"
                                                         onClick={() => setActionModalItem(item)}
-                                                        className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 border border-slate-200/90 transition-all flex items-center justify-center cursor-pointer shadow-2xs hover:shadow-xs active:scale-95"
+                                                        className="w-7 h-7 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 border border-slate-200/90 transition-all flex items-center justify-center cursor-pointer shadow-2xs hover:shadow-xs active:scale-95"
                                                         title="Click to view all actions"
                                                     >
-                                                        <IconDotsVertical className="w-4 h-4 text-slate-700" />
+                                                        <IconDotsVertical className="w-3.5 h-3.5 text-slate-700" />
                                                     </button>
                                                 </div>
                                             </td>
@@ -2596,6 +2808,28 @@ export default function InventoryPage() {
                                     </div>
                                 </div>
                                 <span className="text-xs font-bold text-blue-800 shrink-0 flex items-center gap-1">Edit <IconArrowRight className="w-3.5 h-3.5" /></span>
+                            </button>
+
+                            {/* 5. Print Barcode Sticker Button */}
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const item = actionModalItem;
+                                    setActionModalItem(null);
+                                    handleOpenBarcodeModal(item);
+                                }}
+                                className="w-full p-2.5 rounded-xl bg-purple-50/70 hover:bg-purple-100 text-purple-900 border border-purple-200/80 transition-all flex items-center justify-between gap-2.5 group cursor-pointer text-left shadow-2xs hover:shadow-xs"
+                            >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                    <div className="w-8 h-8 rounded-lg bg-purple-600 text-white flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
+                                        <IconBarcode className="w-4 h-4 text-white" />
+                                    </div>
+                                    <div className="min-w-0">
+                                        <div className="font-bold text-xs text-purple-950 truncate">Print Barcode Sticker</div>
+                                        <div className="text-[10px] sm:text-[10.5px] text-purple-700 truncate">Thermal sticker labels (50×30mm / 38×25mm 2-in-a-row)</div>
+                                    </div>
+                                </div>
+                                <span className="text-xs font-bold text-purple-800 shrink-0 flex items-center gap-1">Print <IconArrowRight className="w-3.5 h-3.5" /></span>
                             </button>
 
                             {/* 5. Delete Item Button */}
@@ -5113,6 +5347,341 @@ export default function InventoryPage() {
                                 </button>
                             </div>
                         </form>
+                    </div>
+                );
+            })()}
+
+            {/* ───────────────────────────────────────────────────────────── */}
+            {/* HARDWARE SCANNER TOAST (INVENTORY PAGE)                       */}
+            {/* ───────────────────────────────────────────────────────────── */}
+            {inventoryScanToast && (
+                <div className="fixed top-4 right-4 z-[9999] px-4 py-2.5 rounded-xl shadow-2xl flex items-center gap-2 text-xs font-bold transition-all border animate-in fade-in duration-150 bg-emerald-600 text-white border-emerald-400 shadow-emerald-900/20">
+                    <IconBarcode className="w-4 h-4 text-white shrink-0" />
+                    <span>{inventoryScanToast.message}</span>
+                </div>
+            )}
+
+            {/* ───────────────────────────────────────────────────────────── */}
+            {/* MODAL 7: THERMAL BARCODE STICKER GENERATOR & PRINT MODAL      */}
+            {/* ───────────────────────────────────────────────────────────── */}
+            {barcodeModalItem && (() => {
+                const effectiveCopies = Math.min(200, Math.max(1, parseInt(barcodeCopies, 10) || 1));
+                const packList = barcodeModalItem.packagings || [];
+                const price = selectedBarcodePack?.selling_price || barcodeModalItem.selling_price || 0;
+                const packName = selectedBarcodePack?.packaging_name || barcodeModalItem.unit_symbol || barcodeModalItem.unit_name || 'Piece';
+                const shopName = settings.shop_name || 'HILAL FOODS SOLUTIONS';
+
+                return (
+                    <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[85] p-2 sm:p-4 overflow-y-auto">
+                        <div className="bg-white rounded-2xl sm:rounded-3xl max-w-md w-full p-4 sm:p-5 space-y-4 shadow-2xl border border-gray-200 max-h-[96vh] flex flex-col animate-in fade-in zoom-in-95 duration-150">
+                            {/* Modal Header */}
+                            <div className="flex justify-between items-start border-b border-gray-100 pb-3 shrink-0 gap-2">
+                                <div className="min-w-0">
+                                    <div className="flex items-center gap-2">
+                                        <div className="w-8 h-8 rounded-lg bg-purple-600 text-white flex items-center justify-center shrink-0 shadow-2xs">
+                                            <IconBarcode className="w-4.5 h-4.5 text-white" />
+                                        </div>
+                                        <div className="min-w-0">
+                                            <h3 className="font-extrabold text-gray-900 text-sm sm:text-base leading-tight truncate">
+                                                Barcode Sticker Generator
+                                            </h3>
+                                            <p className="text-[11px] text-gray-500 truncate mt-0.5">
+                                                {barcodeModalItem.product_name}
+                                            </p>
+                                        </div>
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setBarcodeModalItem(null)}
+                                    className="p-1.5 text-gray-400 hover:text-gray-700 rounded-lg hover:bg-gray-100 transition-colors cursor-pointer shrink-0"
+                                >
+                                    <IconClose className="w-4.5 h-4.5" />
+                                </button>
+                            </div>
+
+                            {/* Status Feedback Banner */}
+                            {barcodeFeedback && (
+                                <div className={`p-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all ${
+                                    barcodeFeedback.type === 'loading'
+                                        ? 'bg-blue-50 text-blue-700 border border-blue-200 animate-pulse'
+                                        : barcodeFeedback.type === 'success'
+                                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                            : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                }`}>
+                                    {barcodeFeedback.type === 'loading' && <IconSpinner className="w-3.5 h-3.5 animate-spin text-blue-600" />}
+                                    {barcodeFeedback.type === 'success' && <IconCheck className="w-3.5 h-3.5 text-emerald-600" />}
+                                    {barcodeFeedback.type === 'error' && <IconWarning className="w-3.5 h-3.5 text-rose-600" />}
+                                    <span>{barcodeFeedback.message}</span>
+                                </div>
+                            )}
+
+                            {/* Modal Body */}
+                            <div className="space-y-3.5 overflow-y-auto flex-1 pr-0.5">
+                                {/* 1. LIVE ULTRA-SHARP CODE 39 BARCODE PREVIEW BOX */}
+                                <div className="p-3 bg-slate-50 border-2 border-dashed border-slate-300 rounded-2xl space-y-2 text-center shadow-inner">
+                                    <div className="text-[9px] font-extrabold uppercase text-gray-500 tracking-wider">
+                                        {shopName}
+                                    </div>
+                                    <div className="text-xs font-black text-gray-900 leading-tight truncate px-2">
+                                        {barcodeModalItem.product_name}
+                                    </div>
+
+                                    {/* Canvas Container */}
+                                    <div className="flex flex-col items-center justify-center py-1">
+                                        <canvas
+                                            ref={barcodeCanvasRef}
+                                            style={{ imageRendering: 'pixelated', maxWidth: '100%', height: 'auto' }}
+                                            className="border border-slate-200 rounded max-w-full bg-white shadow-2xs"
+                                        />
+                                        <span className="text-[8.5px] text-slate-400 font-mono mt-1">
+                                            ★ High Contrast • 100% Optical Scanner Legible
+                                        </span>
+                                    </div>
+
+                                    <div className="flex items-center justify-between pt-1 text-[11px] font-bold border-t border-slate-200 px-1">
+                                        <span className="text-purple-700 uppercase font-black">
+                                            {packName}
+                                        </span>
+                                        <span className="text-emerald-700 font-black font-mono">
+                                            Rs. {Number(price || 0).toLocaleString()}
+                                        </span>
+                                    </div>
+                                </div>
+
+                                {/* 2. PACKAGING TIER SELECTION */}
+                                {packList.length > 0 && (
+                                    <div>
+                                        <label className="block text-[11px] font-extrabold text-gray-700 uppercase tracking-wider mb-1">
+                                            Select Packaging Tier & Rate:
+                                        </label>
+                                        <select
+                                            value={barcodeSelectedPackId}
+                                            onChange={(e) => setBarcodeSelectedPackId(e.target.value)}
+                                            className="w-full p-2 bg-gray-50 border border-gray-300 rounded-xl text-xs font-bold text-gray-800 outline-none focus:bg-white focus:border-purple-500 cursor-pointer shadow-2xs"
+                                        >
+                                            {packList.map((pk, idx) => (
+                                                <option key={pk.id || pk.packaging_type_id || idx} value={pk.packaging_type_id || pk.id}>
+                                                    {pk.packaging_name} ({pk.conversion_factor} pcs) — Rs. {Number(pk.selling_price || 0).toLocaleString()} {pk.barcode ? `[BC: ${pk.barcode}]` : ''}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                )}
+
+                                {/* 3. STICKER SIZE SELECTION & DOWNLOAD (MATCHING PHARMACY PORTAL) */}
+                                <div className="bg-[#EDF6FF]/70 p-3 rounded-2xl border border-[#B7D7F0] space-y-2.5">
+                                    <div className="flex items-center justify-between text-xs font-bold text-[#1F3F66]">
+                                        <span className="flex items-center gap-1.5">
+                                            <IconDownload className="w-3.5 h-3.5 text-purple-600" />
+                                            <span>Sticker Size:</span>
+                                        </span>
+                                        <span className="text-[10px] font-semibold text-slate-700 bg-white px-2 py-0.5 rounded-md border border-slate-200">
+                                            {BARCODE_SIZES[barcodeSize]?.desc} • {BARCODE_SIZES[barcodeSize]?.sub}
+                                        </span>
+                                    </div>
+
+                                    {/* 4 Standard Size Choices */}
+                                    <div className="grid grid-cols-4 gap-1.5">
+                                        {Object.entries(BARCODE_SIZES).map(([key, item]) => (
+                                            <button
+                                                key={key}
+                                                type="button"
+                                                onClick={() => {
+                                                    setBarcodeSize(key);
+                                                    if (key === 'standard') setBarcodeLayout('single');
+                                                    else if (key === 'small') setBarcodeLayout('dual');
+                                                }}
+                                                className={`py-1.5 px-1 text-center rounded-xl border transition-all cursor-pointer ${
+                                                    barcodeSize === key
+                                                        ? 'bg-[#1F3F66] text-white border-[#1F3F66] shadow-xs'
+                                                        : 'bg-white text-slate-700 border-slate-200 hover:bg-[#EDF6FF] hover:text-[#1F3F66]'
+                                                }`}
+                                            >
+                                                <div className="text-[11px] font-bold leading-tight">{item.label}</div>
+                                                <div className={`text-[9px] ${barcodeSize === key ? 'text-slate-200' : 'text-slate-400'}`}>
+                                                    {item.desc}
+                                                </div>
+                                            </button>
+                                        ))}
+                                    </div>
+
+                                    {/* Download Buttons: Full Pretty Product Sticker & Barcode Only */}
+                                    <div className="grid grid-cols-2 gap-2 pt-0.5">
+                                        <button
+                                            type="button"
+                                            onClick={() => handleDownloadProductSticker(barcodeModalItem, barcodeSize)}
+                                            className="py-2 px-2.5 bg-purple-700 hover:bg-purple-800 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all cursor-pointer"
+                                            title={`Download complete product sticker (${BARCODE_SIZES[barcodeSize]?.desc}) ready to stick on product`}
+                                        >
+                                            <IconDownload className="w-3.5 h-3.5 text-purple-200" />
+                                            <span>Product Sticker</span>
+                                        </button>
+
+                                        <button
+                                            type="button"
+                                            onClick={() => handleDownloadBarcodeOnly(barcodeModalItem, barcodeSize)}
+                                            className="py-2 px-2.5 bg-white hover:bg-slate-100 text-slate-700 hover:text-slate-900 border border-slate-300 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all cursor-pointer"
+                                            title={`Download barcode stripes only (${BARCODE_SIZES[barcodeSize]?.desc})`}
+                                        >
+                                            <IconDownload className="w-3.5 h-3.5 text-slate-500" />
+                                            <span>Barcode Only</span>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {/* 4. STICKER ROLL LAYOUT (DUAL VS SINGLE) */}
+                                <div>
+                                    <label className="block text-[11px] font-extrabold text-gray-700 uppercase tracking-wider mb-1">
+                                        Sticker Printer Roll Layout:
+                                    </label>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => setBarcodeLayout('dual')}
+                                            className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                                                barcodeLayout === 'dual'
+                                                    ? 'bg-purple-50 border-purple-400 text-purple-950 font-black shadow-xs ring-1 ring-purple-400'
+                                                    : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
+                                            }`}
+                                        >
+                                            <div className="text-xs font-bold flex items-center gap-1.5">
+                                                <span className="w-2 h-2 rounded-full bg-purple-600"></span>
+                                                <span>2 in a Row (Dual)</span>
+                                            </div>
+                                            <div className="text-[9.5px] text-gray-400 mt-0.5">
+                                                38×25mm (4BARCODE / 80mm roll)
+                                            </div>
+                                        </button>
+
+                                        <button
+                                            type="button"
+                                            onClick={() => setBarcodeLayout('single')}
+                                            className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                                                barcodeLayout === 'single'
+                                                    ? 'bg-purple-50 border-purple-400 text-purple-950 font-black shadow-xs ring-1 ring-purple-400'
+                                                    : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
+                                            }`}
+                                        >
+                                            <div className="text-xs font-bold flex items-center gap-1.5">
+                                                <span className="w-2 h-2 rounded-full bg-purple-600"></span>
+                                                <span>1 in a Row (Single)</span>
+                                            </div>
+                                            <div className="text-[9.5px] text-gray-400 mt-0.5">
+                                                50×30mm / Continuous roll
+                                            </div>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {/* 5. QUANTITY OF STICKERS STEPPER & PRESETS */}
+                                <div className="bg-purple-50/50 p-3 rounded-2xl border border-purple-200/70 space-y-2">
+                                    <div className="flex justify-between items-center text-xs font-bold text-gray-800">
+                                        <span className="flex items-center gap-1.5">
+                                            <IconLayers className="w-3.5 h-3.5 text-purple-600" />
+                                            <span>Quantity of Stickers:</span>
+                                        </span>
+                                        <span className="text-purple-800 bg-white border border-purple-300 px-2.5 py-0.5 rounded-lg font-mono font-black text-xs shadow-2xs">
+                                            {effectiveCopies} {effectiveCopies === 1 ? 'sticker' : 'stickers'}
+                                        </span>
+                                    </div>
+
+                                    {/* Stepper with Minus [-], Number Input, and Plus [+] */}
+                                    <div className="flex items-center justify-center gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => setBarcodeCopies(Math.max(1, effectiveCopies - 1))}
+                                            className="w-9 h-8 bg-white hover:bg-purple-50 active:scale-95 text-gray-800 rounded-xl border border-gray-300 flex items-center justify-center font-black shadow-2xs transition-all cursor-pointer"
+                                            title="Decrease quantity by 1"
+                                        >
+                                            -
+                                        </button>
+
+                                        <input
+                                            type="number"
+                                            min="1"
+                                            max="200"
+                                            value={barcodeCopies}
+                                            onChange={(e) => {
+                                                const val = e.target.value;
+                                                if (val === '') {
+                                                    setBarcodeCopies('');
+                                                } else {
+                                                    const num = parseInt(val, 10);
+                                                    if (!isNaN(num)) setBarcodeCopies(Math.min(200, Math.max(1, num)));
+                                                }
+                                            }}
+                                            onBlur={() => {
+                                                if (!barcodeCopies || parseInt(barcodeCopies, 10) < 1) {
+                                                    setBarcodeCopies(1);
+                                                }
+                                            }}
+                                            className="w-20 text-center py-1 text-sm font-black text-gray-900 bg-white border border-gray-300 rounded-xl shadow-2xs outline-none focus:ring-2 focus:ring-purple-500"
+                                            title="Type custom quantity (e.g. 10, 20, 50)"
+                                        />
+
+                                        <button
+                                            type="button"
+                                            onClick={() => setBarcodeCopies(Math.min(200, effectiveCopies + 1))}
+                                            className="w-9 h-8 bg-white hover:bg-purple-50 active:scale-95 text-gray-800 rounded-xl border border-gray-300 flex items-center justify-center font-black shadow-2xs transition-all cursor-pointer"
+                                            title="Increase quantity by 1"
+                                        >
+                                            +
+                                        </button>
+                                    </div>
+
+                                    {/* Preset Quick Buttons */}
+                                    <div className="flex items-center justify-center gap-1.5 pt-1">
+                                        {[1, 5, 10, 20, 50, 100].map((preset) => (
+                                            <button
+                                                key={`preset-${preset}`}
+                                                type="button"
+                                                onClick={() => setBarcodeCopies(preset)}
+                                                className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-all cursor-pointer ${
+                                                    effectiveCopies === preset
+                                                        ? 'bg-purple-700 text-white shadow-2xs'
+                                                        : 'bg-white border border-purple-200 text-purple-900 hover:bg-purple-100'
+                                                }`}
+                                            >
+                                                {preset}x
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Modal Action Buttons */}
+                            <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-gray-100 shrink-0">
+                                <button
+                                    type="button"
+                                    onClick={handleDownloadStickerPng}
+                                    className="py-2.5 px-3 rounded-xl font-bold text-xs border border-gray-300 bg-white hover:bg-gray-100 text-gray-700 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                                    title="Download sharp PNG sticker image"
+                                >
+                                    <IconDownload className="w-3.5 h-3.5 text-gray-600" />
+                                    <span>Download PNG</span>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    onClick={() => handlePrintBarcodeStickerSubmit(effectiveCopies)}
+                                    disabled={barcodePrinting}
+                                    className="flex-1 py-2.5 px-3 rounded-xl font-black text-xs bg-purple-700 hover:bg-purple-800 active:scale-[0.99] text-white shadow-md shadow-purple-900/20 transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
+                                >
+                                    {barcodePrinting ? (
+                                        <>
+                                            <IconSpinner className="w-4 h-4 text-white animate-spin" />
+                                            <span>Printing...</span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <IconPrinter className="w-4 h-4 text-white" />
+                                            <span>Print {effectiveCopies} Barcode Sticker{effectiveCopies > 1 ? 's' : ''}</span>
+                                        </>
+                                    )}
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 );
             })()}

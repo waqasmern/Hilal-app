@@ -42,7 +42,7 @@ export default function Navbar() {
                         {settings?.shop_name || 'Hilal Foods Solutions'}
                     </h1>
                     <p className="text-[11px] font-bold text-gray-400 tracking-wider hidden sm:block truncate">
-                        Wholesale & Retail Distribution
+                        {settings?.shop_tagline || settings?.shop_subtitle || 'Wholesale & Retail Distribution'}
                     </p>
                 </div>
             </div>
