@@ -4316,22 +4316,9 @@ app.get('/api/reports/financial-summary', (req, res) => {
         AND DATE(s.created_at) = DATE(COALESCE(p.payment_date, p.created_at))
     )`;
 
-    const pendingDueExpr = hasDates
-        ? `MAX(
-            COALESCE(s.remaining_balance, 0),
-            (s.net_amount - COALESCE(s.initial_amount_paid, s.amount_paid)) - COALESCE((
-                SELECT SUM(p.amount)
-                FROM payments p
-                WHERE p.party_type = 'customer' AND p.amount > 0
-                  AND (p.notes IS NULL OR (p.notes NOT LIKE '%Refund%' AND p.notes NOT LIKE '%return%'))
-                  AND p.reference_no = s.invoice_no
-                  AND p.created_at > s.created_at
-                  AND DATE(COALESCE(p.payment_date, p.created_at)) <= DATE(?)
-            ), 0)
-        )`
-        : `COALESCE(s.remaining_balance, 0)`;
+    const pendingDueExpr = `MAX(0, s.net_amount - COALESCE(s.initial_amount_paid, s.amount_paid))`;
 
-    const saleParams = hasDates ? [endDate, endDate, startDate, endDate] : [];
+    const saleParams = hasDates ? [startDate, endDate] : [];
     const payParams = hasDates ? [startDate, endDate, startDate, endDate] : [];
     const recParams = hasDates ? [...payParams] : [];
     const expParams = hasDates ? [startDate, endDate, startDate, endDate] : [];

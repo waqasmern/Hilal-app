@@ -452,19 +452,22 @@ export default function ReportsPage() {
     const totalSalesPaidSum = filteredSales.reduce((acc, s) => acc + (Number(s.amount_paid) || 0), 0);
     const totalSalesDueSum = filteredSales.reduce((acc, s) => acc + (Number(s.remaining_balance) || 0), 0);
 
-    // Profit KPI Aggregates & Formula (Client Formula: Total Profit - Pending Profit + Recovered Dues Profit)
+    // Profit KPI Aggregates & Formula (Client Formula: Total Profit - Pending Profit + Recovered Dues Profit - Returned Profit)
     const totalProfit = Number(financialSummary?.totalProfit ?? totalSalesProfitSum);
+    const pendingProfitFallback = filteredSales.reduce((acc, s) => {
+        const net = Number(s.net_amount || 0);
+        const initPaid = Number(s.initial_amount_paid !== null && s.initial_amount_paid !== undefined ? s.initial_amount_paid : (s.amount_paid || 0));
+        const newDue = Math.max(0, net - initPaid);
+        const prof = Number(s.profit || 0);
+        if (net > 0 && newDue > 0) {
+            return acc + (prof * Math.min(net, newDue) / net);
+        }
+        return acc;
+    }, 0);
     const pendingProfit = Number(
-        financialSummary?.pendingProfit ??
-        filteredSales.reduce((acc, s) => {
-            const net = Number(s.net_amount || 0);
-            const rem = Number(s.remaining_balance || 0);
-            const prof = Number(s.profit || 0);
-            if (net > 0 && rem > 0) {
-                return acc + (prof * Math.min(net, rem) / net);
-            }
-            return acc;
-        }, 0)
+        (financialSummary?.pendingProfit !== undefined && financialSummary?.pendingProfit > 0)
+            ? financialSummary.pendingProfit
+            : (pendingProfitFallback > 0 ? pendingProfitFallback : (financialSummary?.pendingProfit || 0))
     );
     const overallProfitMargin = totalSale > 0 ? (totalProfit / totalSale) : 0;
     const recoveredDuesProfit = Number(
@@ -477,11 +480,8 @@ export default function ReportsPage() {
             ? financialSummary.returnedProfit
             : Math.round(totalReturns * overallProfitMargin)
     );
-    const grossRealizedProfit = Number(
-        financialSummary?.grossRealizedProfit !== undefined
-            ? financialSummary.grossRealizedProfit
-            : Math.round(totalProfit - pendingProfit + recoveredDuesProfit - returnedProfit)
-    );
+    // Realized Gross Profit = Total Profit - Pending Profit + Recovered Dues Profit - Returned Profit
+    const grossRealizedProfit = Math.round(totalProfit - pendingProfit + recoveredDuesProfit - returnedProfit);
 
     return (
         <div className="space-y-5 sm:space-y-6 pb-12">
