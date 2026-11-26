@@ -183,6 +183,36 @@ export default function POSPage() {
     const [walkinPhone, setWalkinPhone] = useState('');
     const [walkinAddress, setWalkinAddress] = useState('Timergara');
 
+    // Searchable Wholesale Customer Combobox
+    const [customerSearchQuery, setCustomerSearchQuery] = useState('');
+    const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
+    const customerDropdownRef = useRef(null);
+    const customerInputRef = useRef(null);
+
+    // Close customer dropdown on click outside
+    useEffect(() => {
+        const handleClickOutside = (e) => {
+            if (customerDropdownRef.current && !customerDropdownRef.current.contains(e.target)) {
+                setCustomerDropdownOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handleClickOutside);
+        return () => document.removeEventListener('mousedown', handleClickOutside);
+    }, []);
+
+    // Filter customers in real-time by Name, Shop / Business Name, Phone, and Address
+    const filteredCustomers = useMemo(() => {
+        if (!customerSearchQuery.trim()) return customers;
+        const q = customerSearchQuery.toLowerCase().trim();
+        return customers.filter(c =>
+            (c.name && c.name.toLowerCase().includes(q)) ||
+            (c.business_name && c.business_name.toLowerCase().includes(q)) ||
+            (c.phone && String(c.phone).toLowerCase().includes(q)) ||
+            (c.mobile && String(c.mobile).toLowerCase().includes(q)) ||
+            (c.address && c.address.toLowerCase().includes(q))
+        );
+    }, [customers, customerSearchQuery]);
+
     // Modals
     const [paymentModalOpen, setPaymentModalOpen] = useState(false);
     const [paymentTab, setPaymentTab] = useState('payment'); // 'payment' | 'receipt'
@@ -1565,7 +1595,7 @@ export default function POSPage() {
                                                 <div>
                                                     {/* Product Title */}
                                                     <h3
-                                                        className="font-bold text-gray-900 text-[9px] group-hover:text-blue-700 transition-colors truncate leading-tight"
+                                                        className="font-bold text-gray-900 text-[10px] group-hover:text-blue-700 transition-colors truncate leading-tight"
                                                         title={product.product_name}
                                                     >
                                                         {product.product_name}
@@ -1728,7 +1758,13 @@ export default function POSPage() {
                         <div className="grid grid-cols-2 gap-1.5 text-[11px] font-semibold">
                             <button
                                 type="button"
-                                onClick={() => setPartyType('customer')}
+                                onClick={() => {
+                                    setPartyType('customer');
+                                    if (!selectedCustomer) {
+                                        setCustomerDropdownOpen(true);
+                                        setTimeout(() => customerInputRef.current?.focus(), 50);
+                                    }
+                                }}
                                 className={`py-1.5 px-2 rounded-lg transition-all flex items-center justify-center gap-1 cursor-pointer text-[11px] font-bold ${partyType === 'customer'
                                     ? 'bg-[#0B3B7B] text-white shadow-xs'
                                     : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
@@ -1742,6 +1778,7 @@ export default function POSPage() {
                                 onClick={() => {
                                     setPartyType('walkin');
                                     handleSelectCustomer(null);
+                                    setCustomerDropdownOpen(false);
                                 }}
                                 className={`py-1.5 px-2 rounded-lg transition-all flex items-center justify-center gap-1 cursor-pointer text-[11px] font-bold ${partyType === 'walkin'
                                     ? 'bg-[#0B3B7B] text-white shadow-xs'
@@ -1753,39 +1790,211 @@ export default function POSPage() {
                             </button>
                         </div>
 
-                        {/* Customer Selection View */}
+                        {/* Customer Selection View (Searchable Combobox / Picker) */}
                         {partyType === 'customer' && (
-                            <div className="space-y-1">
-                                <select
-                                    value={selectedCustomer ? selectedCustomer.id : ''}
-                                    onChange={(e) => {
-                                        const val = e.target.value;
-                                        if (!val) {
-                                            handleSelectCustomer(null);
-                                            setPartyType('walkin');
-                                        } else {
-                                            const cust = customers.find(c => c.id === parseInt(val));
-                                            if (cust) {
-                                                handleSelectCustomer(cust);
-                                            } else {
-                                                handleSelectCustomer(null);
-                                                setPartyType('walkin');
-                                            }
-                                        }
-                                    }}
-                                    className="w-full px-2.5 py-1.5 rounded-lg border border-gray-200 bg-white font-bold text-[11px] text-gray-900 focus:outline-none focus:border-[#0B3B7B] shadow-xs cursor-pointer truncate"
-                                >
-                                    <option value="">-- Choose Customer --</option>
-                                    {customers.map((c, idx) => (
-                                        <option key={`pos-cust-${c.id ?? idx}-${idx}`} value={c.id}>
-                                            {c.name} ({c.business_name || 'Retail'})
-                                        </option>
-                                    ))}
-                                </select>
+                            <div className="space-y-1.5 relative" ref={customerDropdownRef}>
+                                {/* 1. When a Customer IS Selected */}
+                                {selectedCustomer ? (
+                                    <div className="bg-white rounded-xl border border-blue-200 p-2 shadow-2xs space-y-1.5 transition-all">
+                                        <div className="flex items-center justify-between gap-1.5">
+                                            <div className="min-w-0 flex items-center gap-1.5">
+                                                <div className="w-6 h-6 rounded-lg bg-blue-50 border border-blue-200 text-[#0B3B7B] flex items-center justify-center shrink-0">
+                                                    <IconCustomers className="w-3.5 h-3.5" />
+                                                </div>
+                                                <div className="min-w-0">
+                                                    <div className="font-extrabold text-xs text-gray-900 truncate leading-tight">
+                                                        {selectedCustomer.name}
+                                                    </div>
+                                                    {selectedCustomer.business_name && (
+                                                        <div className="text-[10px] font-semibold text-blue-700 truncate leading-none">
+                                                            {selectedCustomer.business_name}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            </div>
 
-                                {!selectedCustomer && (
+                                            <div className="flex items-center gap-1 shrink-0">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setCustomerDropdownOpen(!customerDropdownOpen);
+                                                        setCustomerSearchQuery('');
+                                                        setTimeout(() => customerInputRef.current?.focus(), 50);
+                                                    }}
+                                                    className="px-2 py-1 bg-blue-50 hover:bg-blue-100 text-[#0B3B7B] border border-blue-200 rounded-lg text-[10px] font-bold transition-all cursor-pointer flex items-center gap-1"
+                                                    title="Search or switch customer"
+                                                >
+                                                    <IconSearch className="w-2.5 h-2.5" />
+                                                    <span>Change</span>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        handleSelectCustomer(null);
+                                                        setCustomerSearchQuery('');
+                                                        setCustomerDropdownOpen(false);
+                                                    }}
+                                                    className="p-1 hover:bg-rose-50 text-gray-400 hover:text-rose-600 rounded-lg transition-colors cursor-pointer"
+                                                    title="Remove customer"
+                                                >
+                                                    <IconClose className="w-3.5 h-3.5" />
+                                                </button>
+                                            </div>
+                                        </div>
+
+                                        {/* Balance & Phone Info Strip */}
+                                        <div className="flex items-center justify-between text-[10.5px] bg-slate-50/80 px-2 py-1 rounded-lg border border-slate-200/60 font-mono">
+                                            <div>
+                                                <span className="text-gray-500 font-sans text-[9px] uppercase font-bold tracking-wider mr-1">
+                                                    {currentDue < 0 ? 'Advance' : 'Due Balance'}:
+                                                </span>
+                                                <span className={`font-black ${currentDue < 0
+                                                    ? 'text-emerald-700'
+                                                    : (currentDue > 0 ? 'text-rose-600' : 'text-gray-800')
+                                                    }`}>
+                                                    {currentDue < 0
+                                                        ? `Rs. ${Math.abs(currentDue).toLocaleString()} (Adv)`
+                                                        : `Rs. ${currentDue.toLocaleString()}`}
+                                                </span>
+                                            </div>
+                                            {selectedCustomer.phone && (
+                                                <div className="text-gray-600 font-semibold text-[10px]">
+                                                    📞 {selectedCustomer.phone}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                ) : (
+                                    /* 2. When NO Customer is Selected: Search Trigger Button */
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setCustomerDropdownOpen(!customerDropdownOpen);
+                                            setTimeout(() => customerInputRef.current?.focus(), 50);
+                                        }}
+                                        className="w-full flex items-center justify-between px-3 py-2 bg-white border border-gray-300 hover:border-[#0B3B7B] rounded-xl text-left shadow-xs transition-all group cursor-pointer"
+                                    >
+                                        <div className="flex items-center gap-2 text-gray-500 group-hover:text-gray-700">
+                                            <IconSearch className="w-3.5 h-3.5 text-gray-400 group-hover:text-[#0B3B7B]" />
+                                            <span className="text-xs font-semibold text-gray-600">Search or select wholesale customer...</span>
+                                        </div>
+                                        <span className="text-[10px] font-bold text-[#0B3B7B] bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">
+                                            {customers.length} Available
+                                        </span>
+                                    </button>
+                                )}
+
+                                {/* Dropdown Menu */}
+                                {customerDropdownOpen && (
+                                    <div className="absolute left-0 right-0 top-full mt-1 bg-white rounded-xl shadow-xl border border-gray-200 z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-100">
+                                        {/* Search Input Bar */}
+                                        <div className="p-2 bg-slate-50 border-b border-gray-200 flex items-center gap-1.5">
+                                            <IconSearch className="w-3.5 h-3.5 text-gray-400 shrink-0 ml-1" />
+                                            <input
+                                                ref={customerInputRef}
+                                                type="text"
+                                                value={customerSearchQuery}
+                                                onChange={(e) => setCustomerSearchQuery(e.target.value)}
+                                                placeholder="Type customer name, shop, phone..."
+                                                className="w-full bg-white border border-gray-200 focus:border-[#0B3B7B] focus:ring-1 focus:ring-[#0B3B7B] rounded-lg px-2.5 py-1 text-xs text-gray-900 placeholder:text-gray-400 outline-none font-medium"
+                                                autoFocus
+                                            />
+                                            {customerSearchQuery && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setCustomerSearchQuery('')}
+                                                    className="text-gray-400 hover:text-gray-600 p-1 shrink-0"
+                                                >
+                                                    <IconClose className="w-3 h-3" />
+                                                </button>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() => setCustomerDropdownOpen(false)}
+                                                className="px-2 py-0.5 text-[10px] font-bold text-gray-500 hover:text-gray-800 rounded hover:bg-gray-200/60"
+                                            >
+                                                Done
+                                            </button>
+                                        </div>
+
+                                        {/* Customer List Scroll Container */}
+                                        <div className="max-h-56 overflow-y-auto divide-y divide-gray-100 custom-scrollbar">
+                                            {filteredCustomers.length > 0 ? (
+                                                filteredCustomers.map((c, idx) => {
+                                                    const bal = parseFloat(c.balance || 0);
+                                                    const isSelected = selectedCustomer?.id === c.id;
+                                                    return (
+                                                        <div
+                                                            key={`cust-opt-${c.id ?? idx}`}
+                                                            onClick={() => {
+                                                                handleSelectCustomer(c);
+                                                                setCustomerDropdownOpen(false);
+                                                                setCustomerSearchQuery('');
+                                                            }}
+                                                            className={`px-3 py-2 flex items-center justify-between cursor-pointer transition-colors ${isSelected
+                                                                ? 'bg-blue-50/80 font-bold'
+                                                                : 'hover:bg-slate-50'
+                                                                }`}
+                                                        >
+                                                            <div className="min-w-0 pr-2">
+                                                                <div className="flex items-center gap-1.5">
+                                                                    <span className="font-bold text-xs text-gray-900 truncate">
+                                                                        {c.name}
+                                                                    </span>
+                                                                    {c.business_name && (
+                                                                        <span className="text-[10px] font-medium text-gray-500 truncate">
+                                                                            • {c.business_name}
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                                <div className="flex items-center gap-2 text-[10px] text-gray-400 mt-0.5">
+                                                                    {c.phone && <span>📞 {c.phone}</span>}
+                                                                    {c.address && <span className="truncate max-w-[140px]">📍 {c.address}</span>}
+                                                                </div>
+                                                            </div>
+
+                                                            <div className="text-right shrink-0">
+                                                                <div className={`text-[10.5px] font-mono font-bold ${bal > 0
+                                                                    ? 'text-rose-600'
+                                                                    : (bal < 0 ? 'text-emerald-600' : 'text-gray-500')
+                                                                    }`}>
+                                                                    {bal > 0 ? `Due Rs. ${bal.toLocaleString()}` : (bal < 0 ? `Adv Rs. ${Math.abs(bal).toLocaleString()}` : 'Rs. 0')}
+                                                                </div>
+                                                                {isSelected && (
+                                                                    <span className="text-[9px] text-[#0B3B7B] font-bold">Selected ✓</span>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })
+                                            ) : (
+                                                <div className="p-4 text-center text-xs text-gray-400">
+                                                    No customer matching &quot;{customerSearchQuery}&quot;
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        {/* Dropdown Footer */}
+                                        <div className="px-3 py-1.5 bg-gray-50 border-t border-gray-100 flex items-center justify-between text-[10px] text-gray-500">
+                                            <span>Showing {filteredCustomers.length} of {customers.length}</span>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    handleSelectCustomer(null);
+                                                    setPartyType('walkin');
+                                                    setCustomerDropdownOpen(false);
+                                                }}
+                                                className="text-[#0B3B7B] font-bold hover:underline cursor-pointer"
+                                            >
+                                                Switch to Walk-in
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {!selectedCustomer && !customerDropdownOpen && (
                                     <div className="text-[9.5px] text-blue-900 bg-blue-50 px-2 py-1 rounded-md border border-blue-200 font-medium flex items-center justify-between">
-                                        <span>Please choose a customer from the dropdown above.</span>
+                                        <span>Please choose a customer from the picker above.</span>
                                         <button
                                             type="button"
                                             onClick={() => setPartyType('walkin')}
@@ -1793,30 +2002,6 @@ export default function POSPage() {
                                         >
                                             Use Walk-in
                                         </button>
-                                    </div>
-                                )}
-
-                                {selectedCustomer && (
-                                    <div className="bg-white rounded-lg border border-gray-200 p-1.5 flex items-center justify-between text-[11px] shadow-2xs">
-                                        <div>
-                                            <div className="text-[8.5px] uppercase font-semibold tracking-wider text-gray-500">
-                                                {currentDue < 0 ? 'Advance Credit (Khata)' : 'Previous Balance'}
-                                            </div>
-                                            <div className={`font-black text-[11px] font-mono ${currentDue < 0
-                                                ? 'text-emerald-700'
-                                                : (currentDue > 0 ? 'text-rose-600' : 'text-gray-800')
-                                                }`}>
-                                                {currentDue < 0
-                                                    ? `Rs. ${Math.abs(currentDue).toLocaleString()} (Available)`
-                                                    : `Rs. ${currentDue.toLocaleString()}`}
-                                            </div>
-                                        </div>
-                                        {selectedCustomer.phone && (
-                                            <div className="text-right">
-                                                <div className="text-[8.5px] text-gray-500 uppercase font-semibold tracking-wider">Contact Phone</div>
-                                                <div className="font-semibold text-gray-800 font-mono text-[10.5px]">{selectedCustomer.phone}</div>
-                                            </div>
-                                        )}
                                     </div>
                                 )}
                             </div>
