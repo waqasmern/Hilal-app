@@ -1006,7 +1006,7 @@ export default function CustomersPage() {
                     await fetchCustomerLedgerData(selectedCustomer.id);
                 }
                 await fetchCustomers();
-                
+
                 if (data.returnId) {
                     setSelectedReturnIdForCreditNote(data.returnId);
                     setCreditNoteModalOpen(true);
@@ -1238,7 +1238,7 @@ export default function CustomersPage() {
         const isThermal = format === 'thermal';
         const a4Printer = (settings?.selected_a4_printer || '').trim();
         const thermalPrinter = (settings?.selected_printer || '').trim();
-        const isThermalTarget = isThermal || ((!a4Printer || a4Printer === 'same_as_thermal') && 
+        const isThermalTarget = isThermal || ((!a4Printer || a4Printer === 'same_as_thermal') &&
             /pos|80|receipt|thermal|blackcopper|xp-|xprinter|rpp/i.test(thermalPrinter));
 
         const targetPrinter = !isThermal && a4Printer && a4Printer !== 'same_as_thermal' ? a4Printer : thermalPrinter;
@@ -1765,10 +1765,10 @@ export default function CustomersPage() {
                                                             <div className="space-y-0.5 min-w-0">
                                                                 <div className="flex items-center gap-1.5 flex-wrap">
                                                                     <span className="font-bold text-gray-900 text-sm group-hover:text-[#0B3B7B] transition-colors truncate">
-                                                                        {c.name}
+                                                                        {c.business_name || 'Wholesale Client'}
                                                                     </span>
                                                                     <span className="px-1.5 py-0.2 rounded bg-blue-50 border border-gray-200 text-[9.5px] font-bold text-[#0B3B7B] truncate max-w-[130px]">
-                                                                        {c.business_name || 'Wholesale Client'}
+                                                                        {c.name}
                                                                     </span>
                                                                 </div>
                                                                 <div className="flex items-center gap-1.5 text-[11px] text-gray-500 font-medium">
@@ -1815,9 +1815,8 @@ export default function CustomersPage() {
 
                                                     {/* Column 3: Current Balance */}
                                                     <td className="py-2.5 px-2.5 text-right border-y border-gray-200/80 group-hover:border-[#0B3B7B]/30 transition-colors">
-                                                        <div className={`font-black text-sm tracking-tight ${
-                                                            isOwing ? 'text-rose-600' : isAdvance ? 'text-blue-600' : 'text-emerald-700'
-                                                        }`}>
+                                                        <div className={`font-black text-sm tracking-tight ${isOwing ? 'text-rose-600' : isAdvance ? 'text-blue-600' : 'text-emerald-700'
+                                                            }`}>
                                                             Rs. {Number(Math.abs(bal)).toLocaleString()}
                                                         </div>
                                                         <div className="text-[10px] font-medium mt-0.5">
@@ -1938,11 +1937,10 @@ export default function CustomersPage() {
                                     <button
                                         onClick={() => setCurrentPage(1)}
                                         disabled={validCurrentPage <= 1}
-                                        className={`p-1.5 rounded-lg border text-xs transition-all ${
-                                            validCurrentPage <= 1
+                                        className={`p-1.5 rounded-lg border text-xs transition-all ${validCurrentPage <= 1
                                                 ? 'bg-gray-50 border-gray-200 text-gray-300 cursor-not-allowed'
                                                 : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-100 hover:text-gray-900 cursor-pointer shadow-2xs active:scale-95'
-                                        }`}
+                                            }`}
                                         title="First Page"
                                     >
                                         <IconChevronDoubleLeft className="w-3.5 h-3.5" />
@@ -1952,11 +1950,10 @@ export default function CustomersPage() {
                                     <button
                                         onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
                                         disabled={validCurrentPage <= 1}
-                                        className={`p-1.5 rounded-lg border text-xs transition-all ${
-                                            validCurrentPage <= 1
+                                        className={`p-1.5 rounded-lg border text-xs transition-all ${validCurrentPage <= 1
                                                 ? 'bg-gray-50 border-gray-200 text-gray-300 cursor-not-allowed'
                                                 : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-100 hover:text-gray-900 cursor-pointer shadow-2xs active:scale-95'
-                                        }`}
+                                            }`}
                                         title="Previous Page"
                                     >
                                         <IconChevronLeft className="w-3.5 h-3.5" />
@@ -1977,11 +1974,10 @@ export default function CustomersPage() {
                                                 <button
                                                     key={`page-${p}`}
                                                     onClick={() => setCurrentPage(p)}
-                                                    className={`min-w-[28px] h-7 px-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                                                        isActive
+                                                    className={`min-w-[28px] h-7 px-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${isActive
                                                             ? 'bg-black text-white shadow-2xs'
                                                             : 'bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 hover:text-gray-900'
-                                                    }`}
+                                                        }`}
                                                 >
                                                     {p}
                                                 </button>
@@ -1993,11 +1989,10 @@ export default function CustomersPage() {
                                     <button
                                         onClick={() => setCurrentPage(prev => Math.min(totalPages, prev + 1))}
                                         disabled={validCurrentPage >= totalPages}
-                                        className={`p-1.5 rounded-lg border text-xs transition-all ${
-                                            validCurrentPage >= totalPages
+                                        className={`p-1.5 rounded-lg border text-xs transition-all ${validCurrentPage >= totalPages
                                                 ? 'bg-gray-50 border-gray-200 text-gray-300 cursor-not-allowed'
                                                 : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-100 hover:text-gray-900 cursor-pointer shadow-2xs active:scale-95'
-                                        }`}
+                                            }`}
                                         title="Next Page"
                                     >
                                         <IconChevronRight className="w-3.5 h-3.5" />
@@ -2007,11 +2002,10 @@ export default function CustomersPage() {
                                     <button
                                         onClick={() => setCurrentPage(totalPages)}
                                         disabled={validCurrentPage >= totalPages}
-                                        className={`p-1.5 rounded-lg border text-xs transition-all ${
-                                            validCurrentPage >= totalPages
+                                        className={`p-1.5 rounded-lg border text-xs transition-all ${validCurrentPage >= totalPages
                                                 ? 'bg-gray-50 border-gray-200 text-gray-300 cursor-not-allowed'
                                                 : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-100 hover:text-gray-900 cursor-pointer shadow-2xs active:scale-95'
-                                        }`}
+                                            }`}
                                         title="Last Page"
                                     >
                                         <IconChevronDoubleRight className="w-3.5 h-3.5" />
@@ -2485,11 +2479,10 @@ export default function CustomersPage() {
                                     <button
                                         onClick={() => setCurrentHistoryPage(1)}
                                         disabled={currentHistoryPage <= 1}
-                                        className={`p-1.5 rounded-lg border text-xs transition-all ${
-                                            currentHistoryPage <= 1
+                                        className={`p-1.5 rounded-lg border text-xs transition-all ${currentHistoryPage <= 1
                                                 ? 'bg-gray-50 border-gray-200 text-gray-300 cursor-not-allowed'
                                                 : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-100 cursor-pointer shadow-2xs active:scale-95'
-                                        }`}
+                                            }`}
                                         title="First Page"
                                     >
                                         <IconChevronDoubleLeft className="w-3.5 h-3.5" />
@@ -2498,11 +2491,10 @@ export default function CustomersPage() {
                                     <button
                                         onClick={() => setCurrentHistoryPage(prev => Math.max(1, prev - 1))}
                                         disabled={currentHistoryPage <= 1}
-                                        className={`p-1.5 rounded-lg border text-xs transition-all ${
-                                            currentHistoryPage <= 1
+                                        className={`p-1.5 rounded-lg border text-xs transition-all ${currentHistoryPage <= 1
                                                 ? 'bg-gray-50 border-gray-200 text-gray-300 cursor-not-allowed'
                                                 : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-100 cursor-pointer shadow-2xs active:scale-95'
-                                        }`}
+                                            }`}
                                         title="Previous Page"
                                     >
                                         <IconChevronLeft className="w-3.5 h-3.5" />
@@ -2523,11 +2515,10 @@ export default function CustomersPage() {
                                                 <button
                                                     key={`history-page-${p}`}
                                                     onClick={() => setCurrentHistoryPage(p)}
-                                                    className={`min-w-[28px] h-7 px-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                                                        isActive
+                                                    className={`min-w-[28px] h-7 px-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${isActive
                                                             ? 'bg-black text-white shadow-2xs'
                                                             : 'bg-white border border-gray-200 text-gray-700 hover:bg-gray-100'
-                                                    }`}
+                                                        }`}
                                                 >
                                                     {p}
                                                 </button>
@@ -2538,11 +2529,10 @@ export default function CustomersPage() {
                                     <button
                                         onClick={() => setCurrentHistoryPage(prev => Math.min(totalHistoryPages, prev + 1))}
                                         disabled={currentHistoryPage >= totalHistoryPages}
-                                        className={`p-1.5 rounded-lg border text-xs transition-all ${
-                                            currentHistoryPage >= totalHistoryPages
+                                        className={`p-1.5 rounded-lg border text-xs transition-all ${currentHistoryPage >= totalHistoryPages
                                                 ? 'bg-gray-50 border-gray-200 text-gray-300 cursor-not-allowed'
                                                 : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-100 cursor-pointer shadow-2xs active:scale-95'
-                                        }`}
+                                            }`}
                                         title="Next Page"
                                     >
                                         <IconChevronRight className="w-3.5 h-3.5" />
@@ -2551,11 +2541,10 @@ export default function CustomersPage() {
                                     <button
                                         onClick={() => setCurrentHistoryPage(totalHistoryPages)}
                                         disabled={currentHistoryPage >= totalHistoryPages}
-                                        className={`p-1.5 rounded-lg border text-xs transition-all ${
-                                            currentHistoryPage >= totalHistoryPages
+                                        className={`p-1.5 rounded-lg border text-xs transition-all ${currentHistoryPage >= totalHistoryPages
                                                 ? 'bg-gray-50 border-gray-200 text-gray-300 cursor-not-allowed'
                                                 : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-100 cursor-pointer shadow-2xs active:scale-95'
-                                        }`}
+                                            }`}
                                         title="Last Page"
                                     >
                                         <IconChevronDoubleRight className="w-3.5 h-3.5" />
@@ -2825,15 +2814,14 @@ export default function CustomersPage() {
                                                             )}
                                                         </td>
                                                         <td className="p-2.5 text-center">
-                                                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                                                row.type === 'charge'
+                                                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${row.type === 'charge'
                                                                     ? 'bg-rose-50 text-rose-700 border border-rose-200'
                                                                     : row.type === 'return'
                                                                         ? (row.payment_method === 'cash' || row.description?.includes('Cash Refund') || row.is_cash_refund
                                                                             ? 'bg-blue-50 text-blue-700 border border-blue-200'
                                                                             : 'bg-purple-50 text-purple-700 border border-purple-200')
                                                                         : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                                            }`}>
+                                                                }`}>
                                                                 {row.type === 'charge'
                                                                     ? 'Invoice Bill'
                                                                     : (row.type === 'return'
@@ -3087,20 +3075,18 @@ export default function CustomersPage() {
                                                                     {ret.original_invoice_no || (ret.sale_id ? `INV-${ret.sale_id}` : 'Direct Return')}
                                                                 </td>
                                                                 <td className="p-2.5 text-center">
-                                                                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                                                        isSaleable
+                                                                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${isSaleable
                                                                             ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                                                                             : 'bg-rose-50 text-rose-700 border border-rose-200'
-                                                                    }`}>
+                                                                        }`}>
                                                                         {isSaleable ? 'Saleable (Restocked)' : 'Damaged / Scrap'}
                                                                     </span>
                                                                 </td>
                                                                 <td className="p-2.5 text-center">
-                                                                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                                                        isKhata
+                                                                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${isKhata
                                                                             ? 'bg-amber-50 text-amber-800 border border-amber-200'
                                                                             : 'bg-blue-50 text-blue-700 border border-blue-200'
-                                                                    }`}>
+                                                                        }`}>
                                                                         {isKhata ? 'Khata Adjustment' : 'Cash Drawer Refund'}
                                                                     </span>
                                                                 </td>
@@ -3680,8 +3666,8 @@ export default function CustomersPage() {
                                     className="w-full p-2.5 bg-gray-50 border border-gray-200 rounded-xl font-bold font-mono text-gray-900 focus:bg-white focus:outline-none focus:border-[#0B3B7B]"
                                 />
                                 <span className="text-[10px] text-gray-400">
-                                    {isEditing 
-                                        ? 'Adjusting opening balance updates customer running balance and ledger automatically.' 
+                                    {isEditing
+                                        ? 'Adjusting opening balance updates customer running balance and ledger automatically.'
                                         : 'Enter any existing market balance owed by this customer.'}
                                 </span>
                             </div>
@@ -3860,13 +3846,12 @@ export default function CustomersPage() {
                         <div className="p-3 bg-gray-50 rounded-xl border border-gray-100 flex items-center justify-between text-xs">
                             <div>
                                 <div className="text-[10px] text-gray-400 uppercase font-semibold">Net Balance</div>
-                                <div className={`font-black text-sm tracking-tight ${
-                                    (parseFloat(actionModalCustomer.balance) || 0) > 0
+                                <div className={`font-black text-sm tracking-tight ${(parseFloat(actionModalCustomer.balance) || 0) > 0
                                         ? 'text-rose-600'
                                         : (parseFloat(actionModalCustomer.balance) || 0) < 0
                                             ? 'text-blue-600'
                                             : 'text-emerald-700'
-                                }`}>
+                                    }`}>
                                     Rs. {Number(Math.abs(parseFloat(actionModalCustomer.balance) || 0)).toLocaleString()}
                                 </div>
                                 <div className="text-[10px] font-medium mt-0.5">
@@ -4033,11 +4018,10 @@ export default function CustomersPage() {
                                         setRefundAmount(0);
                                         ensureReturnCatalogLoaded();
                                     }}
-                                    className={`py-1.5 px-3 rounded-lg font-bold text-xs transition-all cursor-pointer ${
-                                        returnMode === 'direct'
+                                    className={`py-1.5 px-3 rounded-lg font-bold text-xs transition-all cursor-pointer ${returnMode === 'direct'
                                             ? 'bg-purple-700 text-white shadow-xs'
                                             : 'text-gray-600 hover:text-gray-900'
-                                    }`}
+                                        }`}
                                 >
                                     Direct Return (No Invoice)
                                 </button>
@@ -4051,11 +4035,10 @@ export default function CustomersPage() {
                                             handleOpenReturn(customerSales[0]);
                                         }
                                     }}
-                                    className={`py-1.5 px-3 rounded-lg font-bold text-xs transition-all cursor-pointer ${
-                                        returnMode === 'invoice'
+                                    className={`py-1.5 px-3 rounded-lg font-bold text-xs transition-all cursor-pointer ${returnMode === 'invoice'
                                             ? 'bg-[#0B3B7B] text-white shadow-xs'
                                             : 'text-gray-600 hover:text-gray-900'
-                                    }`}
+                                        }`}
                                 >
                                     From Specific Invoice
                                 </button>
@@ -4153,9 +4136,8 @@ export default function CustomersPage() {
                             <div>
                                 <label className="block font-bold text-gray-700 mb-1.5">Return Condition &amp; Restock Policy</label>
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
-                                    <label className={`p-3 rounded-2xl border flex items-center gap-2 cursor-pointer font-bold transition-all ${
-                                        returnType === 'saleable' ? 'bg-emerald-50 border-emerald-400 text-emerald-800' : 'bg-gray-50 text-gray-700 border-gray-200'
-                                    }`}>
+                                    <label className={`p-3 rounded-2xl border flex items-center gap-2 cursor-pointer font-bold transition-all ${returnType === 'saleable' ? 'bg-emerald-50 border-emerald-400 text-emerald-800' : 'bg-gray-50 text-gray-700 border-gray-200'
+                                        }`}>
                                         <input
                                             type="radio"
                                             name="custReturnType"
@@ -4166,9 +4148,8 @@ export default function CustomersPage() {
                                         />
                                         <span>Restock (Saleable Stock)</span>
                                     </label>
-                                    <label className={`p-3 rounded-2xl border flex items-center gap-2 cursor-pointer font-bold transition-all ${
-                                        returnType === 'damaged' ? 'bg-rose-50 border-rose-400 text-rose-800' : 'bg-gray-50 text-gray-700 border-gray-200'
-                                    }`}>
+                                    <label className={`p-3 rounded-2xl border flex items-center gap-2 cursor-pointer font-bold transition-all ${returnType === 'damaged' ? 'bg-rose-50 border-rose-400 text-rose-800' : 'bg-gray-50 text-gray-700 border-gray-200'
+                                        }`}>
                                         <input
                                             type="radio"
                                             name="custReturnType"
@@ -4281,11 +4262,10 @@ export default function CustomersPage() {
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                     <div
                                         onClick={() => setRefundMethod('credit')}
-                                        className={`p-3 rounded-2xl border flex flex-col gap-1 cursor-pointer transition-all ${
-                                            refundMethod === 'credit'
+                                        className={`p-3 rounded-2xl border flex flex-col gap-1 cursor-pointer transition-all ${refundMethod === 'credit'
                                                 ? 'bg-amber-50/80 border-[#0B3B7B] text-gray-900 shadow-xs ring-1 ring-[#0B3B7B]'
                                                 : 'bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100'
-                                        }`}
+                                            }`}
                                     >
                                         <div className="flex items-center gap-2">
                                             <input
@@ -4305,11 +4285,10 @@ export default function CustomersPage() {
 
                                     <div
                                         onClick={() => setRefundMethod('cash')}
-                                        className={`p-3 rounded-2xl border flex flex-col gap-1 cursor-pointer transition-all ${
-                                            refundMethod === 'cash'
+                                        className={`p-3 rounded-2xl border flex flex-col gap-1 cursor-pointer transition-all ${refundMethod === 'cash'
                                                 ? 'bg-emerald-50 border-emerald-500 text-gray-900 shadow-xs ring-1 ring-emerald-500'
                                                 : 'bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100'
-                                        }`}
+                                            }`}
                                     >
                                         <div className="flex items-center gap-2">
                                             <input

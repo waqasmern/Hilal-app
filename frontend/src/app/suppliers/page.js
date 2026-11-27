@@ -471,7 +471,7 @@ export default function SuppliersPage() {
         if (!selectedProd) return;
         const updated = [...billItems];
         const defaultPack = selectedProd.packagings?.[0] || { packaging_type_id: 1, purchase_price: 500, conversion_factor: 1 };
-        
+
         if (rowIndex !== null && rowIndex >= 0 && rowIndex < updated.length) {
             // Update existing row
             const row = { ...updated[rowIndex] };
@@ -493,7 +493,7 @@ export default function SuppliersPage() {
                 total: 10 * (defaultPack.purchase_price || 500)
             });
         }
-        
+
         setBillItems(updated);
         setProductSearchModalOpen(false);
         setProductSearchTargetRowIndex(null);
@@ -921,8 +921,8 @@ export default function SuppliersPage() {
                             setCurrentPage(1);
                         }}
                         className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer whitespace-nowrap ${statusFilter === 'all'
-                                ? 'bg-[#0B3B7B] text-white shadow-xs'
-                                : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                            ? 'bg-[#0B3B7B] text-white shadow-xs'
+                            : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                             }`}
                     >
                         All ({totalSuppliersCount})
@@ -933,8 +933,8 @@ export default function SuppliersPage() {
                             setCurrentPage(1);
                         }}
                         className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer whitespace-nowrap ${statusFilter === 'pending'
-                                ? 'bg-rose-600 text-white shadow-xs'
-                                : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                            ? 'bg-rose-600 text-white shadow-xs'
+                            : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                             }`}
                     >
                         Pending Due ({pendingSuppliersCount})
@@ -945,8 +945,8 @@ export default function SuppliersPage() {
                             setCurrentPage(1);
                         }}
                         className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer whitespace-nowrap ${statusFilter === 'cleared'
-                                ? 'bg-emerald-700 text-white shadow-xs'
-                                : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                            ? 'bg-emerald-700 text-white shadow-xs'
+                            : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                             }`}
                     >
                         Zero Balance ({clearedSuppliersCount})
@@ -1012,11 +1012,10 @@ export default function SuppliersPage() {
                                                 </div>
                                             </div>
                                         </div>
-                                        <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-bold shrink-0 ${
-                                            hasPending
+                                        <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-bold shrink-0 ${hasPending
                                                 ? 'bg-amber-50 text-amber-800 border border-amber-200'
                                                 : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                        }`}>
+                                            }`}>
                                             {hasPending ? 'Pending Due' : 'Cleared (Rs. 0)'}
                                         </span>
                                     </div>
@@ -1143,10 +1142,10 @@ export default function SuppliersPage() {
                                                     <div className="space-y-0.5 min-w-0">
                                                         <div className="flex items-center gap-1.5 flex-wrap">
                                                             <span className="font-bold text-gray-900 text-sm group-hover:text-[#0B3B7B] transition-colors truncate">
-                                                                {sup.name}
+                                                                {sup.company_name || 'Individual Vendor'}
                                                             </span>
                                                             <span className="px-1.5 py-0.2 rounded bg-slate-100 border border-gray-200 text-[9.5px] font-bold text-gray-700 truncate max-w-[120px]">
-                                                                {sup.company_name || 'Individual Vendor'}
+                                                                {sup.name}
                                                             </span>
                                                         </div>
                                                         <div className="flex items-center gap-1.5 text-[11px] text-gray-500 font-medium">
@@ -1305,11 +1304,10 @@ export default function SuppliersPage() {
                             <button
                                 onClick={() => setCurrentPage(1)}
                                 disabled={validCurrentPage <= 1}
-                                className={`p-1.5 rounded-lg border text-xs transition-all ${
-                                    validCurrentPage <= 1
+                                className={`p-1.5 rounded-lg border text-xs transition-all ${validCurrentPage <= 1
                                         ? 'bg-gray-50 border-gray-200 text-gray-300 cursor-not-allowed'
                                         : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-100 hover:text-gray-900 cursor-pointer shadow-2xs active:scale-95'
-                                }`}
+                                    }`}
                                 title="First Page"
                             >
                                 <IconChevronDoubleLeft className="w-3.5 h-3.5" />
@@ -1319,11 +1317,10 @@ export default function SuppliersPage() {
                             <button
                                 onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
                                 disabled={validCurrentPage <= 1}
-                                className={`p-1.5 rounded-lg border text-xs transition-all ${
-                                    validCurrentPage <= 1
+                                className={`p-1.5 rounded-lg border text-xs transition-all ${validCurrentPage <= 1
                                         ? 'bg-gray-50 border-gray-200 text-gray-300 cursor-not-allowed'
                                         : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-100 hover:text-gray-900 cursor-pointer shadow-2xs active:scale-95'
-                                }`}
+                                    }`}
                                 title="Previous Page"
                             >
                                 <IconChevronLeft className="w-3.5 h-3.5" />
@@ -1344,11 +1341,10 @@ export default function SuppliersPage() {
                                         <button
                                             key={p}
                                             onClick={() => setCurrentPage(p)}
-                                            className={`min-w-[28px] h-7 px-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                                                isCurrent
+                                            className={`min-w-[28px] h-7 px-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${isCurrent
                                                     ? 'bg-[#0B3B7B] text-white shadow-xs'
                                                     : 'bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 hover:text-gray-900 shadow-2xs'
-                                            }`}
+                                                }`}
                                         >
                                             {p}
                                         </button>
@@ -1360,11 +1356,10 @@ export default function SuppliersPage() {
                             <button
                                 onClick={() => setCurrentPage(prev => Math.min(totalPages, prev + 1))}
                                 disabled={validCurrentPage >= totalPages}
-                                className={`p-1.5 rounded-lg border text-xs transition-all ${
-                                    validCurrentPage >= totalPages
+                                className={`p-1.5 rounded-lg border text-xs transition-all ${validCurrentPage >= totalPages
                                         ? 'bg-gray-50 border-gray-200 text-gray-300 cursor-not-allowed'
                                         : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-100 hover:text-gray-900 cursor-pointer shadow-2xs active:scale-95'
-                                }`}
+                                    }`}
                                 title="Next Page"
                             >
                                 <IconChevronRight className="w-3.5 h-3.5" />
@@ -1374,11 +1369,10 @@ export default function SuppliersPage() {
                             <button
                                 onClick={() => setCurrentPage(totalPages)}
                                 disabled={validCurrentPage >= totalPages}
-                                className={`p-1.5 rounded-lg border text-xs transition-all ${
-                                    validCurrentPage >= totalPages
+                                className={`p-1.5 rounded-lg border text-xs transition-all ${validCurrentPage >= totalPages
                                         ? 'bg-gray-50 border-gray-200 text-gray-300 cursor-not-allowed'
                                         : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-100 hover:text-gray-900 cursor-pointer shadow-2xs active:scale-95'
-                                }`}
+                                    }`}
                                 title="Last Page"
                             >
                                 <IconChevronDoubleRight className="w-3.5 h-3.5" />
@@ -1433,19 +1427,17 @@ export default function SuppliersPage() {
                         <div className="p-3 bg-gray-50 rounded-xl border border-gray-100 flex items-center justify-between text-xs">
                             <div>
                                 <div className="text-[10px] text-gray-400 uppercase font-semibold">Net Balance</div>
-                                <div className={`font-black text-sm tracking-tight ${
-                                    (actionModalSupplier.balance || 0) > 0.01 ? 'text-rose-600' : 'text-emerald-700'
-                                }`}>
+                                <div className={`font-black text-sm tracking-tight ${(actionModalSupplier.balance || 0) > 0.01 ? 'text-rose-600' : 'text-emerald-700'
+                                    }`}>
                                     Rs. {Number(Math.abs(actionModalSupplier.balance || 0)).toLocaleString()}
                                 </div>
                             </div>
                             <div className="text-right">
                                 <div className="text-[10px] text-gray-400 uppercase font-semibold">Status</div>
-                                <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                                    (actionModalSupplier.balance || 0) > 0.01
+                                <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${(actionModalSupplier.balance || 0) > 0.01
                                         ? 'bg-amber-100 text-amber-800'
                                         : 'bg-emerald-100 text-emerald-800'
-                                }`}>
+                                    }`}>
                                     {(actionModalSupplier.balance || 0) > 0.01 ? 'Pending Due' : 'Cleared'}
                                 </span>
                             </div>
@@ -1506,16 +1498,14 @@ export default function SuppliersPage() {
                                     handleDeleteSupplier(sup);
                                 }}
                                 disabled={(actionModalSupplier.balance || 0) > 0.01}
-                                className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold rounded-xl border transition-all cursor-pointer group shadow-2xs active:scale-95 ${
-                                    (actionModalSupplier.balance || 0) > 0.01
+                                className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold rounded-xl border transition-all cursor-pointer group shadow-2xs active:scale-95 ${(actionModalSupplier.balance || 0) > 0.01
                                         ? 'bg-gray-50 text-gray-400 border-gray-200 cursor-not-allowed opacity-60'
                                         : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
-                                }`}
+                                    }`}
                             >
                                 <div className="flex items-center gap-2.5">
-                                    <div className={`p-1.5 rounded-lg bg-white border ${
-                                        (actionModalSupplier.balance || 0) > 0.01 ? 'border-gray-200 text-gray-300' : 'border-rose-200 text-rose-600'
-                                    }`}>
+                                    <div className={`p-1.5 rounded-lg bg-white border ${(actionModalSupplier.balance || 0) > 0.01 ? 'border-gray-200 text-gray-300' : 'border-rose-200 text-rose-600'
+                                        }`}>
                                         <IconTrash className="w-4 h-4" />
                                     </div>
                                     <div className="text-left">
@@ -1580,8 +1570,8 @@ export default function SuppliersPage() {
                             <button
                                 onClick={() => setActiveDetailTab('purchases')}
                                 className={`px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${activeDetailTab === 'purchases'
-                                        ? 'bg-[#0B3B7B] text-white shadow-xs'
-                                        : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                                    ? 'bg-[#0B3B7B] text-white shadow-xs'
+                                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                                     }`}
                             >
                                 <IconBill className="w-4 h-4" />
@@ -1591,8 +1581,8 @@ export default function SuppliersPage() {
                             <button
                                 onClick={() => setActiveDetailTab('payments')}
                                 className={`px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${activeDetailTab === 'payments'
-                                        ? 'bg-[#0B3B7B] text-white shadow-xs'
-                                        : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                                    ? 'bg-[#0B3B7B] text-white shadow-xs'
+                                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                                     }`}
                             >
                                 <IconPayments className="w-4 h-4" />
@@ -1667,8 +1657,8 @@ export default function SuppliersPage() {
                                                             </td>
                                                             <td className="p-2.5 text-center">
                                                                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${b.remaining_balance <= 0
-                                                                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                                                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                                                    : 'bg-amber-50 text-amber-800 border border-amber-200'
                                                                     }`}>
                                                                     {b.remaining_balance <= 0 ? 'Fully Paid' : 'Unpaid Due'}
                                                                 </span>
@@ -2321,8 +2311,8 @@ export default function SuppliersPage() {
                                 <button
                                     onClick={() => setActiveLedgerTab('statement')}
                                     className={`py-2.5 sm:py-3 border-b-2 transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${activeLedgerTab === 'statement'
-                                            ? 'border-[#0B3B7B] text-[#0B3B7B]'
-                                            : 'border-transparent text-gray-500 hover:text-gray-900'
+                                        ? 'border-[#0B3B7B] text-[#0B3B7B]'
+                                        : 'border-transparent text-gray-500 hover:text-gray-900'
                                         }`}
                                 >
                                     <IconReceipt className="w-3.5 h-3.5" />
@@ -2332,8 +2322,8 @@ export default function SuppliersPage() {
                                 <button
                                     onClick={() => setActiveLedgerTab('bills')}
                                     className={`py-2.5 sm:py-3 border-b-2 transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${activeLedgerTab === 'bills'
-                                            ? 'border-[#0B3B7B] text-[#0B3B7B]'
-                                            : 'border-transparent text-gray-500 hover:text-gray-900'
+                                        ? 'border-[#0B3B7B] text-[#0B3B7B]'
+                                        : 'border-transparent text-gray-500 hover:text-gray-900'
                                         }`}
                                 >
                                     <IconBill className="w-3.5 h-3.5" />
@@ -2380,8 +2370,8 @@ export default function SuppliersPage() {
                                                             </td>
                                                             <td className="p-2.5 text-center">
                                                                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${row.type === 'purchase'
-                                                                        ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                                                        : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                                                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                                                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                                                                     }`}>
                                                                     {row.type === 'purchase' ? 'Inward Bill' : 'Payment'}
                                                                 </span>
@@ -2471,8 +2461,8 @@ export default function SuppliersPage() {
                                                             </td>
                                                             <td className="p-2.5 text-center">
                                                                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${bill.remaining_balance <= 0
-                                                                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                                                        : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                                                    : 'bg-rose-50 text-rose-700 border border-rose-200'
                                                                     }`}>
                                                                     {bill.remaining_balance <= 0 ? 'Fully Paid' : 'Unpaid / Partial'}
                                                                 </span>

@@ -1939,17 +1939,17 @@ export default function POSPage() {
                                                             <div className="min-w-0 pr-2">
                                                                 <div className="flex items-center gap-1.5">
                                                                     <span className="font-bold text-xs text-gray-900 truncate">
-                                                                        {c.name}
+                                                                        {c.business_name}
                                                                     </span>
                                                                     {c.business_name && (
                                                                         <span className="text-[10px] font-medium text-gray-500 truncate">
-                                                                            • {c.business_name}
+                                                                            • {c.name}
                                                                         </span>
                                                                     )}
                                                                 </div>
                                                                 <div className="flex items-center gap-2 text-[10px] text-gray-400 mt-0.5">
-                                                                    {c.phone && <span>📞 {c.phone}</span>}
-                                                                    {c.address && <span className="truncate max-w-[140px]">📍 {c.address}</span>}
+                                                                    {c.phone && <span> {c.phone}</span>}
+                                                                    {c.address && <span className="truncate max-w-[140px]"> {c.address}</span>}
                                                                 </div>
                                                             </div>
 
