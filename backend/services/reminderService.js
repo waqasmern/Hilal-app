@@ -453,12 +453,26 @@ async function sendCustomerDuesWithPdf(customerId, pdfBuffer, fileName = 'Custom
             if (!cleanPhone) return reject(new Error('Customer has no phone number saved'));
 
             const processPdf = (shopName, waTemplate, ledgerRows, bankAccounts = []) => {
-                const captionText = customMessage || buildReminderMessage(waTemplate, customer.name, customer.balance, shopName);
+                const dueAmt = Math.round(parseFloat(customer.balance) || 0);
+                let defaultCaption = '';
+                if (dueAmt > 0) {
+                    defaultCaption = `Clear your overdue Balance\nRs.${dueAmt.toLocaleString()}`;
+                } else if (dueAmt < 0) {
+                    defaultCaption = `Advance Credit Balance\nRs.${Math.abs(dueAmt).toLocaleString()}`;
+                } else {
+                    defaultCaption = `Statement of Accounts\nBalance Cleared: Rs.0`;
+                }
+
+                const captionText = customMessage !== undefined && customMessage !== null && customMessage !== ''
+                    ? customMessage
+                    : defaultCaption;
+
                 const finalBuffer = pdfBuffer || generateCustomerLedgerPdf(shopName, customer, ledgerRows || [], bankAccounts);
-                const now = new Date();
-                const pad = (n) => String(n).padStart(2, '0');
-                const timestamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
-                const finalFileName = fileName || `${(customer.name || 'Customer').replace(/[^a-zA-Z0-9]/g, '_')}_Statement_${timestamp}.pdf`;
+                
+                // Clean filename matching the screenshot: statement_CustomerOrShopName.pdf
+                const rawName = (customer.business_name || customer.name || 'Customer').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+                const cleanFileName = `statement_${rawName || 'Account'}.pdf`;
+                const finalFileName = fileName || cleanFileName;
 
                 sendDocument(cleanPhone, finalBuffer, finalFileName, captionText, 'application/pdf')
                     .then(() => {
@@ -913,36 +927,75 @@ function generateSimpleBillPdf(shopData, sale, items, bankAccounts = []) {
 }
 
 /**
+ * Helper to build WhatsApp Sale Bill message using configurable template from settings.
+ * Replaces placeholders: {customer_name}, {shop_name}, {invoice_no}, {net_amount}, {total_amount}, {amount}, {paid_amount}, {due_amount}, {remaining_balance}
+ */
+function buildSaleBillMessage(template, sale, shopName) {
+    const defaultTemplate = `السلام علیکم {customer_name} صاحب،\n\n` +
+        `یہ {shop_name} سے آپ کا بل نمبر *{invoice_no}* ہے۔\n\n` +
+        `کل رقم: Rs. {net_amount}\n` +
+        `وصول شدہ: Rs. {paid_amount}\n` +
+        `بقایا واجب الادا رقم: *Rs. {due_amount}*\n\n` +
+        `شکریہ!\n{shop_name}`;
+
+    const tpl = (template && String(template).trim().length > 0) ? String(template) : defaultTemplate;
+    const cleanShopName = (typeof shopName === 'string' && shopName.trim().length > 0 && shopName !== '[object Object]')
+        ? shopName.trim()
+        : 'Hilal Foods Solutions';
+    const custName = (sale.customer_name || sale.customer || 'محترم گاہک').trim();
+    const formattedNet = Math.round(parseFloat(sale.net_amount) || 0).toLocaleString();
+    const formattedPaid = Math.round(parseFloat(sale.amount_paid) || 0).toLocaleString();
+    const remVal = sale.remaining_balance !== undefined && sale.remaining_balance !== null
+        ? parseFloat(sale.remaining_balance)
+        : Math.max(0, (parseFloat(sale.net_amount) || 0) - (parseFloat(sale.amount_paid) || 0));
+    const formattedDue = Math.round(remVal || 0).toLocaleString();
+
+    return tpl
+        .replace(/{customer_name}/g, custName)
+        .replace(/{shop_name}/g, cleanShopName)
+        .replace(/{restaurant_name}/g, cleanShopName)
+        .replace(/{invoice_no}/g, sale.invoice_no || '')
+        .replace(/{net_amount}/g, formattedNet)
+        .replace(/{total_amount}/g, formattedNet)
+        .replace(/{amount}/g, formattedNet)
+        .replace(/{paid_amount}/g, formattedPaid)
+        .replace(/{due_amount}/g, formattedDue)
+        .replace(/{remaining_balance}/g, formattedDue);
+}
+
+/**
  * Send a specific Sale Bill PDF with remaining due details to customer via WhatsApp
  */
-async function sendSaleBillReminder(saleId, customMessage, directPhone = '', customSale = null) {
+async function sendSaleBillReminder(saleId, customMessage, directPhone = '', customSale = null, passedPdfBuffer = null, passedThumbBuffer = null) {
     const waStatus = getStatus();
     if (waStatus.status !== 'connected') {
         throw new Error('WhatsApp is not connected. Please scan the QR code in Settings.');
     }
 
     return new Promise((resolve, reject) => {
-        const processSale = (sale, items, shopName, bankAccounts = []) => {
+        const processSale = (sale, items, shopData, bankAccounts = [], waBillTemplate = null) => {
             const cleanPhone = (directPhone && String(directPhone).trim()) ||
                 (sale.customer_phone && String(sale.customer_phone).trim()) ||
                 (sale.customer_mobile && String(sale.customer_mobile).trim());
 
             if (!cleanPhone) return reject(new Error('Customer has no phone number on record'));
 
-            const formattedNet = Math.round(sale.net_amount || 0).toLocaleString();
-            const formattedPaid = Math.round(sale.amount_paid || 0).toLocaleString();
-            const formattedDue = Math.round(sale.remaining_balance || 0).toLocaleString();
+            const rawShopName = (shopData && typeof shopData === 'object') ? shopData.shop_name : shopData;
+            const shopName = (typeof rawShopName === 'string' && rawShopName.trim().length > 0 && rawShopName !== '[object Object]')
+                ? rawShopName.trim()
+                : 'Hilal Foods Solutions';
 
-            const messageText = customMessage ||
-                `السلام علیکم ${sale.customer_name || 'محترم گاہک'} صاحب،\n\nیہ ${shopName} سے آپ کا بل نمبر *${sale.invoice_no}* ہے۔\n\n` +
-                `کل رقم: Rs. ${formattedNet}\n` +
-                `وصول شدہ: Rs. ${formattedPaid}\n` +
-                `بقایا واجب الادا رقم: *Rs. ${formattedDue}*\n\n` +
-                `شکریہ!\n${shopName}`;
+            const messageText = (customMessage && customMessage.trim().length > 0 && !customMessage.includes('[object Object]'))
+                ? customMessage
+                : buildSaleBillMessage(waBillTemplate, sale, shopName);
 
-            const billPdfBuffer = generateSimpleBillPdf(shopName, { ...sale, customer_phone: cleanPhone }, items || [], bankAccounts);
+            const billPdfBuffer = (passedPdfBuffer && Buffer.isBuffer(passedPdfBuffer) && passedPdfBuffer.length > 0)
+                ? passedPdfBuffer
+                : generateSimpleBillPdf(shopData, { ...sale, customer_phone: cleanPhone }, items || [], bankAccounts);
 
-            sendDocument(cleanPhone, billPdfBuffer, `Invoice_${sale.invoice_no}.pdf`, messageText, 'application/pdf')
+            const fileName = `Invoice_${sale.invoice_no || saleId}.pdf`;
+
+            sendDocument(cleanPhone, billPdfBuffer, fileName, messageText, 'application/pdf', passedThumbBuffer)
                 .then(() => {
                     db.run(`INSERT INTO whatsapp_reminders (customer_id, phone, amount, message, has_pdf, status, sent_at) VALUES (?, ?, ?, ?, 1, 'sent', datetime('now', 'localtime'))`,
                         [sale.customer_id, cleanPhone, sale.remaining_balance || sale.net_amount, `[Bill PDF] ${sale.invoice_no}`], () => { });
@@ -958,18 +1011,21 @@ async function sendSaleBillReminder(saleId, customMessage, directPhone = '', cus
 
         db.all(`SELECT key, value FROM settings`, [], async (err, rows) => {
             const shopData = {
-                shop_name: 'Hilal Wholesaler Shop',
-                shop_address: 'Main Market, Timergara, Lower Dir, KP',
-                shop_phone: '0945-825555 / 0306-0888300',
-                shop_email: 'hilalwholesaler@gmail.com'
+                shop_name: 'Hilal Foods Solutions',
+                shop_address: 'Main Bazaar, Timergara, KP, Pakistan',
+                shop_phone: '03060888300',
+                shop_email: 'hfs@gmail.com'
             };
             let bankAccounts = [];
+            let waBillTemplate = null;
+
             if (!err && rows) {
                 rows.forEach(r => {
-                    if (r.key === 'shop_name') shopData.shop_name = r.value;
+                    if (r.key === 'shop_name' && typeof r.value === 'string') shopData.shop_name = r.value;
                     if (r.key === 'shop_address') shopData.shop_address = r.value;
                     if (r.key === 'shop_phone') shopData.shop_phone = r.value;
                     if (r.key === 'shop_email') shopData.shop_email = r.value;
+                    if (r.key === 'wa_bill_template') waBillTemplate = r.value;
                     if (r.key === 'bank_accounts') {
                         try {
                             const parsed = JSON.parse(r.value);
@@ -983,7 +1039,7 @@ async function sendSaleBillReminder(saleId, customMessage, directPhone = '', cus
                 bankAccounts = [
                     {
                         bank_name: 'Meezan Bank',
-                        account_title: shopData.shop_name || 'Hilal Wholesaler Shop',
+                        account_title: shopData.shop_name || 'Hilal Foods Solutions',
                         account_number: '0101-0102030405',
                         iban: 'PK12MEZN0001010102030405',
                         branch: 'Timergara Branch'
@@ -991,10 +1047,8 @@ async function sendSaleBillReminder(saleId, customMessage, directPhone = '', cus
                 ];
             }
 
-            const shopName = shopData.shop_name;
-
-            if (customSale && customSale.items && customSale.items.length > 0) {
-                return processSale(customSale, customSale.items, shopData, bankAccounts);
+            if (customSale && Array.isArray(customSale.items) && customSale.items.length > 0) {
+                return processSale(customSale, customSale.items, shopData, bankAccounts, waBillTemplate);
             }
 
             db.get(`
@@ -1003,7 +1057,12 @@ async function sendSaleBillReminder(saleId, customMessage, directPhone = '', cus
                 LEFT JOIN customers c ON s.customer_id = c.id 
                 WHERE s.id = ?
             `, [saleId], async (err, sale) => {
-                if (err || !sale) return reject(new Error('Sale bill not found'));
+                if (err || !sale) {
+                    if (customSale) {
+                        return processSale(customSale, customSale.items || [], shopData, bankAccounts, waBillTemplate);
+                    }
+                    return reject(new Error('Sale bill not found'));
+                }
 
                 db.all(`
                     SELECT si.*, pv.variant_name, p.name as product_name, pt.name as packaging_name, u.symbol as base_unit, pp.conversion_factor
@@ -1015,7 +1074,8 @@ async function sendSaleBillReminder(saleId, customMessage, directPhone = '', cus
                     LEFT JOIN product_packagings pp ON si.variant_id = pp.variant_id AND si.packaging_type_id = pp.packaging_type_id
                     WHERE si.sale_id = ?
                 `, [saleId], async (err, items) => {
-                    processSale(sale, items || [], shopData, bankAccounts);
+                    const finalSale = customSale ? { ...sale, ...customSale } : sale;
+                    processSale(finalSale, items || [], shopData, bankAccounts, waBillTemplate);
                 });
             });
         });
@@ -1265,7 +1325,7 @@ async function sendCreditNoteWhatsApp(returnId, customMessage = '', directPhone 
 
                     const pdfBuffer = generateCreditNotePdf(shopData, retRow, items || [], customer, originalSale);
                     const cnNumber = `CN-${String(retRow.id).padStart(5, '0')}`;
-                    const fileName = `Credit_Note_${cnNumber}.pdf`;
+                    const fileName = `${cnNumber}.pdf`;
 
                     const cleanPhone = (directPhone && String(directPhone).trim()) ||
                         (retRow.customer_phone && String(retRow.customer_phone).trim()) ||
@@ -1273,7 +1333,7 @@ async function sendCreditNoteWhatsApp(returnId, customMessage = '', directPhone 
 
                     if (!cleanPhone) return reject(new Error('Customer has no phone number on record'));
 
-                    const caption = customMessage || `محترم ${retRow.customer_name || 'گاہک'} صاحب،\n\nآپ کا کریڈٹ نوٹ #${cnNumber} مبلغ Rs. ${Number(retRow.total_refund).toLocaleString()} جاری کر دیا گیا ہے۔ منسلک پی ڈی ایف فائل ملاحظہ فرمائیں۔\n\nشکریہ!\n${shopData.shop_name || 'Hilal Wholesaler Shop'}`;
+                    const caption = customMessage !== undefined && customMessage !== null ? customMessage : '';
 
                     try {
                         await sendDocument(cleanPhone, pdfBuffer, fileName, caption, 'application/pdf');

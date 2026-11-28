@@ -192,8 +192,9 @@ async function sendMessage(phoneNumber, message) {
 
 /**
  * Send a Document / PDF attachment to customer via WhatsApp Baileys
+ * Supports optional jpegThumbnail for rich document card preview in WhatsApp (matching iOS/Android reference)
  */
-async function sendDocument(phoneNumber, documentBuffer, fileName = 'Customer_Dues_Statement.pdf', caption = '', mimetype = 'application/pdf') {
+async function sendDocument(phoneNumber, documentBuffer, fileName = 'Customer_Dues_Statement.pdf', caption = '', mimetype = 'application/pdf', thumbnailBuffer = null) {
     if (currentStatus !== 'connected' || !sock) {
         throw new Error('WhatsApp is not connected. Please scan the QR code to connect.');
     }
@@ -212,12 +213,38 @@ async function sendDocument(phoneNumber, documentBuffer, fileName = 'Customer_Du
 
     const buf = Buffer.isBuffer(documentBuffer) ? documentBuffer : Buffer.from(documentBuffer, 'base64');
 
-    await sock.sendMessage(jid, {
+    // Calculate exact PDF page count for WhatsApp document preview
+    let pageCount = 1;
+    if (mimetype === 'application/pdf') {
+        try {
+            const raw = buf.toString('binary');
+            const matches = raw.match(/\/Type\s*\/Page\b/g);
+            if (matches && matches.length > 0) {
+                pageCount = matches.length;
+            }
+        } catch (e) { }
+    }
+
+    const messagePayload = {
         document: buf,
         mimetype: mimetype,
         fileName: fileName,
-        caption: caption
-    });
+        caption: caption,
+        pageCount: pageCount
+    };
+
+    if (thumbnailBuffer) {
+        try {
+            const thumbBuf = Buffer.isBuffer(thumbnailBuffer) ? thumbnailBuffer : Buffer.from(thumbnailBuffer, 'base64');
+            if (thumbBuf && thumbBuf.length > 0) {
+                messagePayload.jpegThumbnail = thumbBuf;
+            }
+        } catch (tErr) {
+            console.warn('[whatsappService] Could not attach jpegThumbnail:', tErr);
+        }
+    }
+
+    await sock.sendMessage(jid, messagePayload);
     return true;
 }
 

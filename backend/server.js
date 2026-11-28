@@ -4701,10 +4701,14 @@ app.post('/api/whatsapp/send-pdf', authenticateToken, async (req, res) => {
 });
 
 app.post('/api/whatsapp/send-bill', authenticateToken, async (req, res) => {
-    const { sale_id, phone, message, custom_sale } = req.body;
+    const { sale_id, phone, message, custom_sale, pdf_base64, thumbnail_base64 } = req.body;
     if (!sale_id) return res.status(400).json({ error: 'Sale ID required' });
     try {
-        const result = await reminderService.sendSaleBillReminder(sale_id, message, phone, custom_sale);
+        delete require.cache[require.resolve('./services/reminderService')];
+        const freshReminderService = require('./services/reminderService');
+        const pdfBuffer = pdf_base64 ? Buffer.from(pdf_base64, 'base64') : null;
+        const thumbBuffer = thumbnail_base64 ? Buffer.from(thumbnail_base64, 'base64') : null;
+        const result = await freshReminderService.sendSaleBillReminder(sale_id, message, phone, custom_sale, pdfBuffer, thumbBuffer);
         res.json(result);
     } catch (e) {
         res.status(500).json({ error: e.message });

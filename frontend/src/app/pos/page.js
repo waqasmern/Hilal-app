@@ -16,7 +16,7 @@ import CustomModalAlert from '../components/CustomModalAlert';
 import ThermalReceipt from '../components/ThermalReceipt';
 import WholesaleA4InvoiceModal from '../components/WholesaleA4InvoiceModal';
 import WalkinCreditModal from '../components/WalkinCreditModal';
-import { triggerPrintHtml, generateThermalReceiptHtml, generateWholesaleInvoiceA4Html, truncateItemName, formatPackShort, downloadAndOpenPdf } from '../../lib/printHelper';
+import { triggerPrintHtml, generateThermalReceiptHtml, generateWholesaleInvoiceA4Html, truncateItemName, formatPackShort, downloadAndOpenPdf, generateA4PdfBase64, generateA4PdfWithThumbnail, formatSaleBillWhatsAppMessage } from '../../lib/printHelper';
 import { playBarcodeBeep } from '../../lib/barcodeGenerator';
 import { apiUrl, resolveMediaUrl } from '../../lib/api';
 
@@ -1068,7 +1068,7 @@ export default function POSPage() {
         }
     };
 
-    const handleSendSaleBillWhatsApp = async (sale) => {
+    const handleSendSaleBillWhatsApp = async (sale, pdfBase64 = null, thumbnailBase64 = null) => {
         if (!sale || !sale.id) return;
         const phone = (sale.customer_phone && String(sale.customer_phone).trim()) ||
             (sale.customer_mobile && String(sale.customer_mobile).trim()) ||
@@ -1085,13 +1085,34 @@ export default function POSPage() {
             const headers = { 'Content-Type': 'application/json' };
             if (token && token !== 'null' && token !== 'undefined') headers['Authorization'] = `Bearer ${token}`;
 
+            const customMsg = formatSaleBillWhatsAppMessage(settings?.wa_bill_template, {
+                ...sale,
+                customer_name: sale.customer_name || selectedCustomer?.name || 'محترم گاہک'
+            }, settings);
+
+            let finalPdfBase64 = pdfBase64;
+            let finalThumbnailBase64 = thumbnailBase64;
+            if (!finalPdfBase64 && typeof document !== 'undefined') {
+                const a4El = document.getElementById('printable-invoice-a4');
+                if (a4El) {
+                    try {
+                        const res = await generateA4PdfWithThumbnail(a4El);
+                        finalPdfBase64 = res.pdfBase64;
+                        finalThumbnailBase64 = res.thumbnailBase64;
+                    } catch (_) { }
+                }
+            }
+
             const res = await fetch(apiUrl('/api/whatsapp/send-bill'), {
                 method: 'POST',
                 headers,
                 body: JSON.stringify({
                     sale_id: sale.id,
                     phone: phone,
-                    custom_sale: sale
+                    message: customMsg,
+                    custom_sale: sale,
+                    pdf_base64: finalPdfBase64,
+                    thumbnail_base64: finalThumbnailBase64
                 })
             });
             const data = await res.json();

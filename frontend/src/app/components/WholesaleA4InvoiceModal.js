@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import {
     IconPrinter, IconWhatsApp, IconDownload, IconReceipt, IconClose, IconSpinner, IconExternalLink
 } from './Icons';
-import { triggerPrintHtml, generateWholesaleInvoiceA4Html, generateThermalReceiptHtml, downloadAndOpenPdf } from '../../lib/printHelper';
+import { triggerPrintHtml, generateWholesaleInvoiceA4Html, generateThermalReceiptHtml, downloadAndOpenPdf, generateA4PdfBase64, generateA4PdfWithThumbnail } from '../../lib/printHelper';
 
 export function parseDate(dateInput) {
     if (!dateInput) return null;
@@ -75,6 +75,32 @@ export default function WholesaleA4InvoiceModal({
 }) {
     const [internalDownloadingPdf, setInternalDownloadingPdf] = useState(false);
     const [openingInChrome, setOpeningInChrome] = useState(false);
+    const [sendingWaInternal, setSendingWaInternal] = useState(false);
+
+    // Send exact A4 bill as high-res PDF with document thumbnail to WhatsApp
+    const handleSendWhatsAppInternal = async () => {
+        if (!onSendWhatsApp) return;
+        setSendingWaInternal(true);
+        try {
+            let pdfBase64 = null;
+            let thumbnailBase64 = null;
+            const element = document.getElementById(elemId || 'printable-invoice-a4');
+            if (element) {
+                try {
+                    const result = await generateA4PdfWithThumbnail(element);
+                    pdfBase64 = result.pdfBase64;
+                    thumbnailBase64 = result.thumbnailBase64;
+                } catch (e) {
+                    console.warn('[WholesaleA4InvoiceModal] Failed to convert A4 DOM to PDF:', e);
+                }
+            }
+            await onSendWhatsApp(invoice, pdfBase64, thumbnailBase64);
+        } catch (err) {
+            console.error('Error in handleSendWhatsAppInternal:', err);
+        } finally {
+            setSendingWaInternal(false);
+        }
+    };
 
     if (!isOpen || !invoice) return null;
 
@@ -246,13 +272,13 @@ export default function WholesaleA4InvoiceModal({
                         {onSendWhatsApp && (
                             <button
                                 type="button"
-                                onClick={() => onSendWhatsApp(invoice)}
-                                disabled={waSending}
+                                onClick={handleSendWhatsAppInternal}
+                                disabled={waSending || sendingWaInternal}
                                 className="px-2.5 sm:px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 text-center"
-                                title="Send this invoice bill PDF directly to customer via WhatsApp"
+                                title="Send this exact A4 invoice bill PDF directly to customer via WhatsApp"
                             >
                                 <IconWhatsApp className="w-3.5 h-3.5 text-white shrink-0" />
-                                <span className="truncate">{waSending ? 'Sending...' : 'Send WA'}</span>
+                                <span className="truncate">{waSending || sendingWaInternal ? 'Sending A4 PDF...' : 'Send WA'}</span>
                             </button>
                         )}
 

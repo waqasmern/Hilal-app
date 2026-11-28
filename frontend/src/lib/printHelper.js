@@ -291,6 +291,174 @@ export async function downloadAndOpenPdf(element, fileName = 'wholesale_invoice_
 }
 
 /**
+ * Convert an A4 HTML DOM element (such as #printable-invoice-a4 or .a4-sheet)
+ * into a high-resolution, pixel-perfect A4 PDF base64 string AND a JPEG thumbnail
+ * for direct WhatsApp delivery with rich document card preview (matching iOS/Android reference).
+ * @param {HTMLElement} element - The DOM node containing the A4 invoice
+ * @returns {Promise<{ pdfBase64: string|null, thumbnailBase64: string|null }>}
+ */
+export async function generateA4PdfWithThumbnail(element) {
+    if (!element) return { pdfBase64: null, thumbnailBase64: null };
+    try {
+        const html2canvasModule = await import('html2canvas-pro');
+        const html2canvas = html2canvasModule.default || html2canvasModule;
+        const { jsPDF } = await import('jspdf');
+
+        const pdf = new jsPDF({
+            orientation: 'portrait',
+            unit: 'mm',
+            format: 'a4'
+        });
+
+        const pdfWidth = pdf.internal.pageSize.getWidth();
+        const pdfHeight = pdf.internal.pageSize.getHeight();
+        const margin = 8;
+        const printWidth = pdfWidth - (margin * 2);
+        const maxPrintHeight = pdfHeight - (margin * 2);
+
+        const sheetElements = element.querySelectorAll ? element.querySelectorAll('.a4-sheet') : [];
+        let firstCanvas = null;
+
+        if (sheetElements && sheetElements.length > 0) {
+            for (let i = 0; i < sheetElements.length; i++) {
+                if (i > 0) {
+                    pdf.addPage('a4', 'portrait');
+                }
+                const sheet = sheetElements[i];
+                const canvas = await html2canvas(sheet, {
+                    scale: 2,
+                    useCORS: true,
+                    logging: false,
+                    backgroundColor: '#ffffff'
+                });
+                if (i === 0) firstCanvas = canvas;
+                const imgData = canvas.toDataURL('image/jpeg', 0.98);
+                const printHeight = (canvas.height * printWidth) / canvas.width;
+                pdf.addImage(imgData, 'JPEG', margin, margin, printWidth, Math.min(printHeight, maxPrintHeight));
+            }
+        } else {
+            const canvas = await html2canvas(element, {
+                scale: 2,
+                useCORS: true,
+                logging: false,
+                backgroundColor: '#ffffff'
+            });
+            firstCanvas = canvas;
+
+            const imgData = canvas.toDataURL('image/jpeg', 0.98);
+            const totalCanvasHeightMm = (canvas.height * printWidth) / canvas.width;
+
+            if (totalCanvasHeightMm <= maxPrintHeight + 5) {
+                pdf.addImage(imgData, 'JPEG', margin, margin, printWidth, Math.min(totalCanvasHeightMm, maxPrintHeight));
+            } else {
+                let remainingHeightMm = totalCanvasHeightMm;
+                let currentSrcY = 0;
+                let pageNum = 0;
+                const canvasPageHeightPx = (maxPrintHeight * canvas.width) / printWidth;
+
+                while (remainingHeightMm > 0) {
+                    if (pageNum > 0) {
+                        pdf.addPage('a4', 'portrait');
+                    }
+                    const sliceHeightPx = Math.min(canvasPageHeightPx, canvas.height - currentSrcY);
+                    const sliceCanvas = document.createElement('canvas');
+                    sliceCanvas.width = canvas.width;
+                    sliceCanvas.height = sliceHeightPx;
+                    const ctx = sliceCanvas.getContext('2d');
+                    ctx.drawImage(canvas, 0, currentSrcY, canvas.width, sliceHeightPx, 0, 0, canvas.width, sliceHeightPx);
+                    const sliceData = sliceCanvas.toDataURL('image/jpeg', 0.98);
+                    const slicePrintHeightMm = (sliceHeightPx * printWidth) / canvas.width;
+                    pdf.addImage(sliceData, 'JPEG', margin, margin, printWidth, slicePrintHeightMm);
+
+                    currentSrcY += sliceHeightPx;
+                    remainingHeightMm -= slicePrintHeightMm;
+                    pageNum++;
+                }
+            }
+        }
+
+        const dataUri = pdf.output('datauristring');
+        const pdfBase64 = dataUri.includes(',') ? dataUri.split(',')[1] : dataUri;
+
+        // Generate high quality JPEG thumbnail of page 1 for WhatsApp rich document card preview
+        let thumbnailBase64 = null;
+        if (firstCanvas) {
+            try {
+                const thumbCanvas = document.createElement('canvas');
+                const thumbWidth = 360;
+                const thumbHeight = Math.round((firstCanvas.height * thumbWidth) / firstCanvas.width);
+                thumbCanvas.width = thumbWidth;
+                thumbCanvas.height = thumbHeight;
+                const tCtx = thumbCanvas.getContext('2d');
+                tCtx.drawImage(firstCanvas, 0, 0, thumbWidth, thumbHeight);
+                const thumbUri = thumbCanvas.toDataURL('image/jpeg', 0.85);
+                thumbnailBase64 = thumbUri.includes(',') ? thumbUri.split(',')[1] : thumbUri;
+            } catch (tErr) {
+                console.warn('[printHelper] Thumbnail generation failed:', tErr);
+            }
+        }
+
+        return { pdfBase64, thumbnailBase64 };
+    } catch (err) {
+        console.error('[printHelper] generateA4PdfWithThumbnail failed:', err);
+        return { pdfBase64: null, thumbnailBase64: null };
+    }
+}
+
+/**
+ * Convert an A4 HTML DOM element (such as #printable-invoice-a4 or .a4-sheet)
+ * into a high-resolution, pixel-perfect A4 PDF base64 string for direct WhatsApp delivery.
+ * @param {HTMLElement} element - The DOM node containing the A4 invoice
+ * @returns {Promise<string|null>} - Base64 encoded PDF string
+ */
+export async function generateA4PdfBase64(element) {
+    const result = await generateA4PdfWithThumbnail(element);
+    return result.pdfBase64;
+}
+
+/**
+ * Format the WhatsApp Sale Bill Message using customizable template from settings.
+ * Supports variables: {customer_name}, {shop_name}, {invoice_no}, {net_amount}, {total_amount}, {paid_amount}, {due_amount}, {remaining_balance}
+ */
+export function formatSaleBillWhatsAppMessage(template, sale, settings = {}) {
+    const defaultTemplate = `السلام علیکم {customer_name} صاحب،\n\n` +
+        `یہ {shop_name} سے آپ کا بل نمبر *{invoice_no}* ہے۔\n\n` +
+        `کل رقم: Rs. {net_amount}\n` +
+        `وصول شدہ: Rs. {paid_amount}\n` +
+        `بقایا واجب الادا رقم: *Rs. {due_amount}*\n\n` +
+        `شکریہ!\n{shop_name}`;
+
+    const tpl = (template && String(template).trim().length > 0) ? String(template) : defaultTemplate;
+    let shopTitle = 'Hilal Foods Solutions';
+    if (settings) {
+        if (typeof settings.shop_name === 'string' && settings.shop_name.trim().length > 0 && settings.shop_name !== '[object Object]') {
+            shopTitle = settings.shop_name.trim();
+        } else if (typeof settings === 'string' && settings.trim().length > 0 && settings !== '[object Object]') {
+            shopTitle = settings.trim();
+        }
+    }
+    const custName = (sale.customer_name || sale.customer || 'محترم گاہک').trim();
+    const formattedNet = Math.round(parseFloat(sale.net_amount) || 0).toLocaleString();
+    const formattedPaid = Math.round(parseFloat(sale.amount_paid) || 0).toLocaleString();
+    const remVal = sale.remaining_balance !== undefined && sale.remaining_balance !== null
+        ? parseFloat(sale.remaining_balance)
+        : Math.max(0, (parseFloat(sale.net_amount) || 0) - (parseFloat(sale.amount_paid) || 0));
+    const formattedDue = Math.round(remVal || 0).toLocaleString();
+
+    return tpl
+        .replace(/{customer_name}/g, custName)
+        .replace(/{shop_name}/g, shopTitle)
+        .replace(/{restaurant_name}/g, shopTitle)
+        .replace(/{invoice_no}/g, sale.invoice_no || '')
+        .replace(/{net_amount}/g, formattedNet)
+        .replace(/{total_amount}/g, formattedNet)
+        .replace(/{amount}/g, formattedNet)
+        .replace(/{paid_amount}/g, formattedPaid)
+        .replace(/{due_amount}/g, formattedDue)
+        .replace(/{remaining_balance}/g, formattedDue);
+}
+
+/**
  * Number to words converter for Pakistani Rupees currency.
  */
 export function numberToWords(num) {

@@ -665,6 +665,7 @@ function seedInitialData() {
             stmt.run('device_id', 'DEVICE-CASHIER-01');
             stmt.run('online_sync_enabled', 'false');
             stmt.run('server_url', 'http://localhost:5000');
+            stmt.run('wa_bill_template', 'السلام علیکم {customer_name} صاحب،\n\nیہ {shop_name} سے آپ کا بل نمبر *{invoice_no}* ہے۔\n\nکل رقم: Rs. {net_amount}\nوصول شدہ: Rs. {paid_amount}\nبقایا واجب الادا رقم: *Rs. {due_amount}*\n\nشکریہ!\n{shop_name}');
             stmt.finalize();
             console.log('Seeded default shop settings.');
         }

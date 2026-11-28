@@ -44,6 +44,7 @@ export default function SettingsPage() {
         wa_reminder_time: '10:00 AM',
         wa_reminder_frequency: '1',
         wa_reminder_template: 'السلام علیکم {customer_name} صاحب،\n\nیہ {shop_name} کی طرف سے یاددہانی ہے۔ آپ کے ذمے ہمارے بقایا جات مبلغ Rs. {amount} ہیں۔\n\nبراہ کرم جلد از جلد واجب الادا رقم کی ادائیگی کا بندوبست فرمائیں۔ شکریہ!\n{shop_name}',
+        wa_bill_template: 'السلام علیکم {customer_name} صاحب،\n\nیہ {shop_name} سے آپ کا بل نمبر *{invoice_no}* ہے۔\n\nکل رقم: Rs. {net_amount}\nوصول شدہ: Rs. {paid_amount}\nبقایا واجب الادا رقم: *Rs. {due_amount}*\n\nشکریہ!\n{shop_name}',
         selected_printer: '',
         selected_a4_printer: '',
         silent_print: 'false',
@@ -1314,7 +1315,7 @@ export default function SettingsPage() {
                         <div>
                             <div className="flex items-center justify-between mb-1">
                                 <label className="block font-bold text-gray-700 text-xs">
-                                    Reminder Message Template
+                                    Dues Reminder Message Template (Khata / Udhar)
                                 </label>
                                 <div className="text-[10px] text-gray-400">
                                     Variables: <code className="text-gray-800">{'{customer_name}'}</code>, <code className="text-gray-800">{'{amount}'}</code>, <code className="text-gray-800">{'{shop_name}'}</code>
@@ -1326,6 +1327,27 @@ export default function SettingsPage() {
                                 onChange={(e) => setSettings({ ...settings, wa_reminder_template: e.target.value })}
                                 className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-mono focus:ring-1 focus:ring-gray-900 outline-none"
                             />
+                        </div>
+
+                        <div>
+                            <div className="flex items-center justify-between mb-1">
+                                <label className="block font-bold text-gray-700 text-xs">
+                                    Sale Bill / Invoice WhatsApp Message Template
+                                </label>
+                                <div className="text-[10px] text-gray-400">
+                                    Variables: <code className="text-gray-800">{'{customer_name}'}</code>, <code className="text-gray-800">{'{invoice_no}'}</code>, <code className="text-gray-800">{'{net_amount}'}</code>, <code className="text-gray-800">{'{paid_amount}'}</code>, <code className="text-gray-800">{'{due_amount}'}</code>, <code className="text-gray-800">{'{shop_name}'}</code>
+                                </div>
+                            </div>
+                            <textarea
+                                rows={6}
+                                value={settings.wa_bill_template || ''}
+                                onChange={(e) => setSettings({ ...settings, wa_bill_template: e.target.value })}
+                                placeholder="Enter custom message template for WhatsApp Sale Bills..."
+                                className="w-full p-2.5 border border-gray-300 rounded-lg text-xs font-mono focus:ring-1 focus:ring-gray-900 outline-none"
+                            />
+                            <p className="text-[10px] text-gray-500 mt-1">
+                                Customize the text greeting and summary sent alongside the A4 bill PDF when sharing invoices via WhatsApp.
+                            </p>
                         </div>
 
                         <div className="flex justify-end pt-1">
