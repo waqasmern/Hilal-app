@@ -111,7 +111,7 @@ const masterCache = {
 };
 
 function generateUUID() {
-    return crypto.randomUUID ? crypto.randomUUID() : ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, c =>
+    return crypto.randomUUID ? crypto.randomUUID() : ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, c =>
         (c ^ crypto.randomBytes(1)[0] & 15 >> c / 4).toString(16)
     );
 }
@@ -133,7 +133,7 @@ function getLocalNow() {
 function authenticateToken(req, res, next) {
     const authHeader = req.headers['authorization'];
     const token = authHeader && authHeader.split(' ')[1];
-    
+
     if (!token) {
         // Fallback for direct local calls if token omitted
         req.user = { id: 1, username: 'admin', role: 'admin' };
@@ -219,9 +219,9 @@ app.post('/api/categories', authenticateToken, requireAdmin, (req, res) => {
     const parentIdVal = parent_id ? parseInt(parent_id) : null;
     const uuid = generateUUID();
     db.run(
-        "INSERT INTO categories (uuid, name, is_pinned, parent_id) VALUES (?, ?, ?, ?)", 
-        [uuid, cleanName, is_pinned ? 1 : 0, parentIdVal], 
-        function(err) {
+        "INSERT INTO categories (uuid, name, is_pinned, parent_id) VALUES (?, ?, ?, ?)",
+        [uuid, cleanName, is_pinned ? 1 : 0, parentIdVal],
+        function (err) {
             if (err) {
                 if (err.message.includes('UNIQUE')) return res.status(400).json({ error: 'Category already exists' });
                 return res.status(500).json({ error: err.message });
@@ -238,7 +238,7 @@ app.put('/api/categories/:id', authenticateToken, requireAdmin, (req, res) => {
     if (!name || !name.trim()) return res.status(400).json({ error: 'Category name required' });
     const cleanName = name.trim();
     const parentIdVal = parent_id ? parseInt(parent_id) : null;
-    
+
     if (parentIdVal && parseInt(id) === parentIdVal) {
         return res.status(400).json({ error: 'Category cannot be its own parent' });
     }
@@ -246,7 +246,7 @@ app.put('/api/categories/:id', authenticateToken, requireAdmin, (req, res) => {
     db.run(
         "UPDATE categories SET name = ?, is_pinned = ?, parent_id = ? WHERE id = ?",
         [cleanName, is_pinned ? 1 : 0, parentIdVal, id],
-        function(err) {
+        function (err) {
             if (err) {
                 if (err.message.includes('UNIQUE')) return res.status(400).json({ error: 'Category already exists' });
                 return res.status(500).json({ error: err.message });
@@ -270,7 +270,7 @@ app.delete('/api/categories/:id', authenticateToken, requireAdmin, (req, res) =>
             if (row && row.count > 0) {
                 return res.status(400).json({ error: `Cannot delete: ${row.count} products are currently linked to this category` });
             }
-            db.run("UPDATE categories SET is_deleted = 1 WHERE id = ?", [id], function(err) {
+            db.run("UPDATE categories SET is_deleted = 1 WHERE id = ?", [id], function (err) {
                 if (err) return res.status(500).json({ error: err.message });
                 logAudit(req.user.id, req.user.username, 'DELETE_CATEGORY', 'categories', id, 'Soft-deleted');
                 res.json({ success: true });
@@ -290,7 +290,7 @@ app.post('/api/brands', authenticateToken, requireAdmin, (req, res) => {
     const { name, description } = req.body;
     if (!name || !name.trim()) return res.status(400).json({ error: 'Brand name required' });
     const uuid = generateUUID();
-    db.run("INSERT INTO brands (uuid, name, description) VALUES (?, ?, ?)", [uuid, name.trim(), description], function(err) {
+    db.run("INSERT INTO brands (uuid, name, description) VALUES (?, ?, ?)", [uuid, name.trim(), description], function (err) {
         if (err) return res.status(500).json({ error: err.message });
         res.json({ id: this.lastID, uuid, name: name.trim(), description });
     });
@@ -324,7 +324,7 @@ app.post('/api/units', authenticateToken, requireAdmin, (req, res) => {
     db.run(
         "INSERT INTO units (uuid, name, symbol, description) VALUES (?, ?, ?, ?)",
         [uuid, cleanName, cleanSymbol, cleanDescription],
-        function(err) {
+        function (err) {
             if (err) {
                 if (err.message.includes('UNIQUE')) return res.status(400).json({ error: 'A measurement unit with this name already exists' });
                 return res.status(500).json({ error: err.message });
@@ -347,7 +347,7 @@ app.put('/api/units/:id', authenticateToken, requireAdmin, (req, res) => {
     db.run(
         "UPDATE units SET name = ?, symbol = ?, description = ? WHERE id = ?",
         [cleanName, cleanSymbol, cleanDescription, id],
-        function(err) {
+        function (err) {
             if (err) {
                 if (err.message.includes('UNIQUE')) return res.status(400).json({ error: 'A measurement unit with this name already exists' });
                 return res.status(500).json({ error: err.message });
@@ -366,7 +366,7 @@ app.delete('/api/units/:id', authenticateToken, requireAdmin, (req, res) => {
         if (row && row.count > 0) {
             return res.status(400).json({ error: `Cannot delete: ${row.count} product(s) / variant(s) are using this unit. Please reassign them first.` });
         }
-        db.run("DELETE FROM units WHERE id = ?", [id], function(err) {
+        db.run("DELETE FROM units WHERE id = ?", [id], function (err) {
             if (err) return res.status(500).json({ error: err.message });
             masterCache.units = null; // Invalidate cache
             logAudit(req.user.id, req.user.username, 'DELETE_UNIT', 'units', id, 'Deleted');
@@ -391,7 +391,7 @@ app.post('/api/packaging-types', authenticateToken, requireAdmin, (req, res) => 
     if (!name || !name.trim()) return res.status(400).json({ error: 'Packaging type name required' });
     const cleanName = name.trim();
     const uuid = generateUUID();
-    db.run("INSERT INTO packaging_types (uuid, name, description) VALUES (?, ?, ?)", [uuid, cleanName, description], function(err) {
+    db.run("INSERT INTO packaging_types (uuid, name, description) VALUES (?, ?, ?)", [uuid, cleanName, description], function (err) {
         if (err) {
             if (err.message.includes('UNIQUE')) return res.status(400).json({ error: 'Packaging type already exists' });
             return res.status(500).json({ error: err.message });
@@ -411,7 +411,7 @@ app.put('/api/packaging-types/:id', authenticateToken, requireAdmin, (req, res) 
     db.run(
         "UPDATE packaging_types SET name = ?, description = ? WHERE id = ?",
         [cleanName, cleanDesc, id],
-        function(err) {
+        function (err) {
             if (err) {
                 if (err.message.includes('UNIQUE')) return res.status(400).json({ error: 'Packaging type name already exists' });
                 return res.status(500).json({ error: err.message });
@@ -430,7 +430,7 @@ app.delete('/api/packaging-types/:id', authenticateToken, requireAdmin, (req, re
         if (row && row.count > 0) {
             return res.status(400).json({ error: `Cannot delete: ${row.count} product packagings use this packaging type` });
         }
-        db.run("DELETE FROM packaging_types WHERE id = ?", [id], function(err) {
+        db.run("DELETE FROM packaging_types WHERE id = ?", [id], function (err) {
             if (err) return res.status(500).json({ error: err.message });
             masterCache.packagingTypes = null; // Invalidate cache
             logAudit(req.user.id, req.user.username, 'DELETE_PACKAGING_TYPE', 'packaging_types', id, 'Deleted');
@@ -559,7 +559,7 @@ app.post('/api/products', authenticateToken, requireAdmin, (req, res) => {
         db.run(
             `INSERT INTO products (uuid, category_id, brand_id, name, image, description, is_essential) VALUES (?, ?, ?, ?, ?, ?, ?)`,
             [productUUID, category_id, brand_id || null, name, image || null, description || '', is_essential ? 1 : 0],
-            function(err) {
+            function (err) {
                 if (err) {
                     db.run("ROLLBACK");
                     return res.status(500).json({ error: err.message });
@@ -571,7 +571,7 @@ app.post('/api/products', authenticateToken, requireAdmin, (req, res) => {
                     `INSERT INTO product_variants (uuid, product_id, sku, barcode, variant_name, base_unit_id, minimum_stock, reorder_level, is_loose_allowed, current_stock)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                     [variantUUID, productId, finalSku, finalBarcode, finalVariantName, base_unit_id, minimum_stock || 10, reorder_level || 15, is_loose_allowed ? 1 : 0, initialQty],
-                    function(err) {
+                    function (err) {
                         if (err) {
                             db.run("ROLLBACK");
                             return res.status(500).json({ error: err.message });
@@ -626,10 +626,10 @@ app.post('/api/products', authenticateToken, requireAdmin, (req, res) => {
 // ─── UPDATE PRODUCT & SKU / PACKAGINGS ──────────────────────────────────────
 app.put('/api/products/:variant_id', authenticateToken, requireAdmin, (req, res) => {
     const variantId = parseInt(req.params.variant_id);
-    const { 
+    const {
         name, category_id, brand_id, description, image,
-        variant_name, sku, barcode, base_unit_id, 
-        minimum_stock, reorder_level, is_loose_allowed, packagings, is_essential 
+        variant_name, sku, barcode, base_unit_id,
+        minimum_stock, reorder_level, is_loose_allowed, packagings, is_essential
     } = req.body;
 
     if (!name || !name.trim()) {
@@ -658,7 +658,7 @@ app.put('/api/products/:variant_id', authenticateToken, requireAdmin, (req, res)
             db.run(
                 updateProductSql,
                 updateProductParams,
-                function(err) {
+                function (err) {
                     if (err) {
                         db.run("ROLLBACK");
                         return res.status(500).json({ error: err.message });
@@ -685,7 +685,7 @@ app.put('/api/products/:variant_id', authenticateToken, requireAdmin, (req, res)
                             is_loose_allowed !== undefined ? (is_loose_allowed ? 1 : 0) : null,
                             variantId
                         ],
-                        function(err) {
+                        function (err) {
                             if (err) {
                                 db.run("ROLLBACK");
                                 return res.status(500).json({ error: err.message });
@@ -699,7 +699,7 @@ app.put('/api/products/:variant_id', authenticateToken, requireAdmin, (req, res)
                                 db.run(
                                     `DELETE FROM product_packagings WHERE variant_id = ? AND packaging_type_id NOT IN (${placeholders})`,
                                     [variantId, ...incomingTypeIds],
-                                    function(delErr) {
+                                    function (delErr) {
                                         if (delErr) {
                                             db.run("ROLLBACK");
                                             return res.status(500).json({ error: delErr.message });
@@ -717,13 +717,13 @@ app.put('/api/products/:variant_id', authenticateToken, requireAdmin, (req, res)
                                         `);
                                         packagings.forEach(p => {
                                             packStmt.run(
-                                                generateUUID(), 
-                                                variantId, 
-                                                p.packaging_type_id, 
-                                                p.conversion_factor || 1, 
-                                                p.is_default ? 1 : 0, 
-                                                p.purchase_price || 0, 
-                                                p.selling_price || 0, 
+                                                generateUUID(),
+                                                variantId,
+                                                p.packaging_type_id,
+                                                p.conversion_factor || 1,
+                                                p.is_default ? 1 : 0,
+                                                p.purchase_price || 0,
+                                                p.selling_price || 0,
                                                 (p.barcode && p.barcode.trim()) || barcode || sku || ''
                                             );
                                         });
@@ -769,7 +769,7 @@ app.delete('/api/products/:variant_id', authenticateToken, requireAdmin, (req, r
             db.run("BEGIN TRANSACTION");
 
             // Soft-delete the variant
-            db.run("UPDATE product_variants SET is_deleted = 1 WHERE id = ?", [variantId], function(err) {
+            db.run("UPDATE product_variants SET is_deleted = 1 WHERE id = ?", [variantId], function (err) {
                 if (err) {
                     db.run("ROLLBACK");
                     return res.status(500).json({ error: err.message });
@@ -1072,7 +1072,7 @@ app.post('/api/inventory/adjustments', authenticateToken, requireAdmin, (req, re
                 `INSERT INTO stock_movements (uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, notes, user_id, device_id)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [movementUUID, variant_id, packaging_type_id || null, mvType, Math.abs(Number(quantity) || 0), equivalentQty, delta, notes || 'Manual adjustment', req.user.id, 'DEVICE-CASHIER-01'],
-                function(err) {
+                function (err) {
                     if (err) {
                         db.run("ROLLBACK");
                         return res.status(500).json({ error: err.message });
@@ -1120,7 +1120,7 @@ app.post('/api/inventory/add-stock', authenticateToken, (req, res) => {
         db.run("BEGIN TRANSACTION");
 
         // 1. Fetch packaging conversion factor
-        const getPackSql = pkgId 
+        const getPackSql = pkgId
             ? "SELECT conversion_factor, purchase_price FROM product_packagings WHERE variant_id = ? AND packaging_type_id = ?"
             : "SELECT conversion_factor, purchase_price FROM product_packagings WHERE variant_id = ? ORDER BY is_default DESC, id ASC LIMIT 1";
         const getPackParams = pkgId ? [vId, pkgId] : [vId];
@@ -1135,14 +1135,14 @@ app.post('/api/inventory/add-stock', authenticateToken, (req, res) => {
             const equivalentQty = pQty * factor;
 
             // 2. Increment stock in product_variants
-            db.run("UPDATE product_variants SET current_stock = current_stock + ? WHERE id = ?", [equivalentQty, vId], function(upVarErr) {
+            db.run("UPDATE product_variants SET current_stock = current_stock + ? WHERE id = ?", [equivalentQty, vId], function (upVarErr) {
                 if (upVarErr) {
                     db.run("ROLLBACK");
                     return res.status(500).json({ error: upVarErr.message });
                 }
 
                 // 3. Increment stock in inventory_stock
-                db.run("UPDATE inventory_stock SET quantity = quantity + ? WHERE variant_id = ?", [equivalentQty, vId], function(upInvErr) {
+                db.run("UPDATE inventory_stock SET quantity = quantity + ? WHERE variant_id = ?", [equivalentQty, vId], function (upInvErr) {
                     if (upInvErr) {
                         db.run("ROLLBACK");
                         return res.status(500).json({ error: upInvErr.message });
@@ -1162,7 +1162,7 @@ app.post('/api/inventory/add-stock', authenticateToken, (req, res) => {
                         `INSERT INTO stock_movements (uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, notes, user_id, device_id)
                          VALUES (?, ?, ?, 'RESTOCK', ?, ?, ?, ?, ?, 'DEVICE-CASHIER-01')`,
                         [movementUUID, vId, pkgId, pQty, equivalentQty, equivalentQty, stockNote, userId],
-                        function(insErr) {
+                        function (insErr) {
                             if (insErr) {
                                 db.run("ROLLBACK");
                                 return res.status(500).json({ error: insErr.message });
@@ -1259,7 +1259,7 @@ function resolveOrCreateWalkinCustomer(walkinName, walkinPhone, walkinAddress, c
                 cnic_ntn, credit_limit, opening_balance, balance, is_deleted, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, '', 0, 0, 0, 0, ?)`,
             [custUUID, cleanName, bName, cleanPhone, cleanPhone, addr, now],
-            function(err) {
+            function (err) {
                 if (err) return callback(err);
                 callback(null, this.lastID);
             }
@@ -1366,8 +1366,8 @@ app.post('/api/sales', authenticateToken, (req, res) => {
                         if (customer && customer.credit_limit > 0) {
                             const availableCredit = customer.credit_limit - customer.balance;
                             if (remainingBalance > availableCredit && req.user.role !== 'admin' && !req.body.admin_override) {
-                                return res.status(400).json({ 
-                                    error: 'CREDIT_LIMIT_EXCEEDED', 
+                                return res.status(400).json({
+                                    error: 'CREDIT_LIMIT_EXCEEDED',
                                     message: `Credit limit exceeded! Available credit: Rs. ${availableCredit.toLocaleString()}, required: Rs. ${remainingBalance.toLocaleString()}`,
                                     availableCredit,
                                     requiredCredit: remainingBalance
@@ -1403,7 +1403,7 @@ app.post('/api/sales', authenticateToken, (req, res) => {
                         net_amount, effectiveAmountPaid, effectiveAmountPaid, remainingBalance, paymentStatus, payment_method || 'cash', finalRemarks,
                         saleNow
                     ],
-                    function(err) {
+                    function (err) {
                         if (err) {
                             db.run("ROLLBACK");
                             return res.status(500).json({ error: err.message });
@@ -1500,33 +1500,33 @@ app.post('/api/sales', authenticateToken, (req, res) => {
                             );
                         }
 
-                    db.run("COMMIT", (err) => {
-                        if (err) return res.status(500).json({ error: err.message });
-                        logAudit(req.user.id, req.user.username, 'CREATE_SALE', 'sales', saleId, `Created Invoice ${invoiceNo} Total: ${net_amount}`);
-                        syncEngine.enqueueSync('SALE', 'sales', saleId, {
-                            ...req.body,
-                            id: saleId,
-                            uuid: saleUUID,
-                            invoice_no: invoiceNo,
-                            customer_id: effectiveCustomerId,
-                            gross_amount: typeof gross_amount !== 'undefined' ? gross_amount : net_amount,
-                            discount: discount || 0,
-                            special_discount: special_discount || 0,
-                            additional_charges: additional_charges || 0,
-                            net_amount,
-                            amount_paid,
-                            remaining_balance: remainingBalance,
-                            payment_method: payment_method || 'cash',
-                            status: 'completed',
-                            created_at: getLocalNow()
+                        db.run("COMMIT", (err) => {
+                            if (err) return res.status(500).json({ error: err.message });
+                            logAudit(req.user.id, req.user.username, 'CREATE_SALE', 'sales', saleId, `Created Invoice ${invoiceNo} Total: ${net_amount}`);
+                            syncEngine.enqueueSync('SALE', 'sales', saleId, {
+                                ...req.body,
+                                id: saleId,
+                                uuid: saleUUID,
+                                invoice_no: invoiceNo,
+                                customer_id: effectiveCustomerId,
+                                gross_amount: typeof gross_amount !== 'undefined' ? gross_amount : net_amount,
+                                discount: discount || 0,
+                                special_discount: special_discount || 0,
+                                additional_charges: additional_charges || 0,
+                                net_amount,
+                                amount_paid,
+                                remaining_balance: remainingBalance,
+                                payment_method: payment_method || 'cash',
+                                status: 'completed',
+                                created_at: getLocalNow()
+                            });
+                            res.json({ success: true, saleId, invoiceNo, net_amount, remainingBalance, customer_id: effectiveCustomerId });
                         });
-                        res.json({ success: true, saleId, invoiceNo, net_amount, remainingBalance, customer_id: effectiveCustomerId });
-                    });
-                }
-            );
-        }
-    });
-};
+                    }
+                );
+            }
+        });
+    };
 
     if (!effectiveCustomerId && party_type === 'walkin' && remainingBalance > 0) {
         resolveOrCreateWalkinCustomer(walkin_name, walkin_phone, req.body.walkin_address, (err, newCustId) => {
@@ -1799,34 +1799,34 @@ app.get('/api/sales', (req, res) => {
                     }
                 };
 
-            // Fetch list of recovered payments in this date window
-            db.all(qRecoveredList, recParams, (recErr, recoveredRows) => {
-                const rawRecovered = (recErr || !recoveredRows) ? [] : recoveredRows;
-                const overallMargin = (summaryRow && Number(summaryRow.totalSale) > 0)
-                    ? (Number(summaryRow.totalProfit || (summaryRow.totalSale * 0.20)) / Number(summaryRow.totalSale))
-                    : 0.20;
+                // Fetch list of recovered payments in this date window
+                db.all(qRecoveredList, recParams, (recErr, recoveredRows) => {
+                    const rawRecovered = (recErr || !recoveredRows) ? [] : recoveredRows;
+                    const overallMargin = (summaryRow && Number(summaryRow.totalSale) > 0)
+                        ? (Number(summaryRow.totalProfit || (summaryRow.totalSale * 0.20)) / Number(summaryRow.totalSale))
+                        : 0.20;
 
-                const recoveredPayments = rawRecovered.map(r => {
-                    const amt = Number(r.recovered_amount) || 0;
-                    const refStr = (r.reference_no || '') + ' ' + (r.notes || '');
-                    const invTokens = refStr.match(/INV-[A-Za-z0-9_-]+/gi) || [];
-                    const uniqueInvoices = Array.from(new Set(invTokens));
-                    const margin = 0.20; // Standard 20% recovered margin
-                    const recProfit = Math.round(amt * margin);
-                    const marginPct = Math.round(margin * 1000) / 10;
+                    const recoveredPayments = rawRecovered.map(r => {
+                        const amt = Number(r.recovered_amount) || 0;
+                        const refStr = (r.reference_no || '') + ' ' + (r.notes || '');
+                        const invTokens = refStr.match(/INV-[A-Za-z0-9_-]+/gi) || [];
+                        const uniqueInvoices = Array.from(new Set(invTokens));
+                        const margin = 0.20; // Standard 20% recovered margin
+                        const recProfit = Math.round(amt * margin);
+                        const marginPct = Math.round(margin * 1000) / 10;
 
-                    return {
-                        ...r,
-                        recovered_profit: recProfit,
-                        profit: recProfit,
-                        profit_margin_percent: marginPct,
-                        linked_invoices: uniqueInvoices,
-                        original_sale_id: r.original_sale_id || (uniqueInvoices.length > 0 ? uniqueInvoices[0] : null)
-                    };
-                });
+                        return {
+                            ...r,
+                            recovered_profit: recProfit,
+                            profit: recProfit,
+                            profit_margin_percent: marginPct,
+                            linked_invoices: uniqueInvoices,
+                            original_sale_id: r.original_sale_id || (uniqueInvoices.length > 0 ? uniqueInvoices[0] : null)
+                        };
+                    });
 
-                // 2. Count matching filtered rows
-                const countQuery = `
+                    // 2. Count matching filtered rows
+                    const countQuery = `
                     SELECT COUNT(*) as filtered_total
                     FROM sales s
                     LEFT JOIN customers c ON s.customer_id = c.id
@@ -1835,27 +1835,27 @@ app.get('/api/sales', (req, res) => {
                     ${fullWhereSql}
                 `;
 
-                db.get(countQuery, fullParams, (err, countRow) => {
-                    if (err) return res.status(500).json({ error: err.message });
-                    const total = countRow ? countRow.filtered_total : 0;
-                    const totalPages = Math.max(1, Math.ceil(total / limit));
+                    db.get(countQuery, fullParams, (err, countRow) => {
+                        if (err) return res.status(500).json({ error: err.message });
+                        const total = countRow ? countRow.filtered_total : 0;
+                        const totalPages = Math.max(1, Math.ceil(total / limit));
 
-                    if (total === 0) {
-                        return res.json({
-                            data: [],
-                            recoveredPayments,
-                            pagination: {
-                                total: 0,
-                                page,
-                                limit,
-                                totalPages: 1
-                            },
-                            summary
-                        });
-                    }
+                        if (total === 0) {
+                            return res.json({
+                                data: [],
+                                recoveredPayments,
+                                pagination: {
+                                    total: 0,
+                                    page,
+                                    limit,
+                                    totalPages: 1
+                                },
+                                summary
+                            });
+                        }
 
-                    // 3. Query paginated rows with Point-in-Time status & later settled tracking
-                    const dataQuery = `
+                        // 3. Query paginated rows with Point-in-Time status & later settled tracking
+                        const dataQuery = `
                         SELECT 
                             s.*, 
                             MIN(s.net_amount, COALESCE(s.initial_amount_paid, s.amount_paid)) as initial_amount_paid,
@@ -1917,16 +1917,16 @@ app.get('/api/sales', (req, res) => {
                         LIMIT ? OFFSET ?
                     `;
 
-                    db.all(dataQuery, [...fullParams, limit, offset], (err, rows) => {
-                        if (err) return res.status(500).json({ error: err.message });
+                        db.all(dataQuery, [...fullParams, limit, offset], (err, rows) => {
+                            if (err) return res.status(500).json({ error: err.message });
 
-                        let retListWhere = "(sr.status IS NULL OR sr.status != 'void')";
-                        const retListParams = [];
-                        if (dateBounds) {
-                            retListWhere += " AND DATE(sr.created_at) >= DATE(?) AND DATE(sr.created_at) <= DATE(?)";
-                            retListParams.push(dateBounds.start, dateBounds.end);
-                        }
-                        const qReturnsList = `
+                            let retListWhere = "(sr.status IS NULL OR sr.status != 'void')";
+                            const retListParams = [];
+                            if (dateBounds) {
+                                retListWhere += " AND DATE(sr.created_at) >= DATE(?) AND DATE(sr.created_at) <= DATE(?)";
+                                retListParams.push(dateBounds.start, dateBounds.end);
+                            }
+                            const qReturnsList = `
                             SELECT 
                                 sr.id as return_id,
                                 sr.uuid as return_uuid,
@@ -1950,18 +1950,19 @@ app.get('/api/sales', (req, res) => {
                             WHERE ${retListWhere}
                             ORDER BY sr.created_at DESC, sr.id DESC
                         `;
-                        db.all(qReturnsList, retListParams, (retErr, returnRows) => {
-                            res.json({
-                                data: rows || [],
-                                recoveredPayments,
-                                returnsList: (!retErr && Array.isArray(returnRows)) ? returnRows : [],
-                                pagination: {
-                                    total,
-                                    page,
-                                    limit,
-                                    totalPages
-                                },
-                                summary
+                            db.all(qReturnsList, retListParams, (retErr, returnRows) => {
+                                res.json({
+                                    data: rows || [],
+                                    recoveredPayments,
+                                    returnsList: (!retErr && Array.isArray(returnRows)) ? returnRows : [],
+                                    pagination: {
+                                        total,
+                                        page,
+                                        limit,
+                                        totalPages
+                                    },
+                                    summary
+                                });
                             });
                         });
                     });
@@ -1969,7 +1970,6 @@ app.get('/api/sales', (req, res) => {
             });
         });
     });
-});
 });
 
 // GET list of sales returns with optional date filter (must be defined BEFORE /api/sales/:id)
@@ -2100,15 +2100,15 @@ app.put('/api/sales/:id', authenticateToken, (req, res, next) => {
     return res.status(403).json({ error: 'Access denied: Admin authorization required to edit sales' });
 }, (req, res) => {
     const { id } = req.params;
-    const { 
+    const {
         customer_id,
-        remarks, 
-        payment_method, 
-        amount_paid, 
-        discount, 
-        special_discount, 
-        additional_charges, 
-        items 
+        remarks,
+        payment_method,
+        amount_paid,
+        discount,
+        special_discount,
+        additional_charges,
+        items
     } = req.body;
 
     db.get("SELECT * FROM sales WHERE id = ? OR uuid = ? OR invoice_no = ?", [id, id, id], (err, oldSale) => {
@@ -2298,7 +2298,7 @@ app.put('/api/sales/:id', authenticateToken, (req, res, next) => {
 // ─── WHOLESALE CUSTOMERS & RUNNING LEDGERS ──────────────────────────────────
 app.get('/api/customers', (req, res) => {
     const isPaginated = req.query.paginate === 'true' || req.query.page !== undefined;
-    
+
     if (!isPaginated) {
         db.all("SELECT * FROM customers WHERE is_deleted = 0 ORDER BY name ASC", [], (err, rows) => {
             if (err) return res.status(500).json({ error: err.message });
@@ -2339,7 +2339,7 @@ app.get('/api/customers', (req, res) => {
 
     // 1. Get filtered count
     const countSql = `SELECT COUNT(*) as total FROM customers ${whereSql}`;
-    
+
     db.get(countSql, params, (err, countRow) => {
         if (err) return res.status(500).json({ error: err.message });
         const total = countRow ? countRow.total : 0;
@@ -2617,7 +2617,7 @@ app.post('/api/customers', authenticateToken, (req, res) => {
         `INSERT INTO customers (uuid, name, business_name, phone, mobile, address, cnic_ntn, credit_limit, opening_balance, balance)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [uuid, name, business_name || '', finalPhone, finalMobile, address || '', cnic_ntn || '', credit_limit || 0, opBal, opBal],
-        function(err) {
+        function (err) {
             if (err) return res.status(500).json({ error: err.message });
             const customerId = this.lastID;
 
@@ -2767,7 +2767,7 @@ app.get('/api/customers/:id/statement-pdf', (req, res) => {
                             try {
                                 const parsed = JSON.parse(s.value);
                                 if (Array.isArray(parsed)) bankAccounts = parsed;
-                            } catch(e) {}
+                            } catch (e) { }
                         }
                     });
                 }
@@ -2814,7 +2814,7 @@ app.put('/api/customers/:id', authenticateToken, (req, res) => {
                 opening_balance = ?, balance = balance + ? 
              WHERE id = ?`,
             [name, business_name || '', finalPhone, finalMobile, address || '', cnic_ntn || '', parseFloat(credit_limit) || 0, newOpening, delta, id],
-            function(upErr) {
+            function (upErr) {
                 if (upErr) return res.status(500).json({ error: upErr.message });
                 if (this.changes === 0) return res.status(404).json({ error: 'Customer not found' });
 
@@ -2868,7 +2868,7 @@ app.delete('/api/customers/:id', authenticateToken, (req, res) => {
         if (err) return res.status(500).json({ error: err.message });
         if (!customer) return res.status(404).json({ error: 'Customer not found' });
 
-        db.run(`UPDATE customers SET is_deleted = 1 WHERE id = ?`, [id], function(err) {
+        db.run(`UPDATE customers SET is_deleted = 1 WHERE id = ?`, [id], function (err) {
             if (err) return res.status(500).json({ error: err.message });
             logAudit(req.user.id, req.user.username, 'SOFT_DELETE_CUSTOMER', 'customers', id, `Soft deleted customer ${customer.name} (Balance was: Rs. ${customer.balance || 0})`);
             res.json({ success: true, message: 'Customer soft-deleted successfully' });
@@ -2904,7 +2904,7 @@ app.post('/api/customers/:id/prices', authenticateToken, requireAdmin, (req, res
         `INSERT INTO customer_prices (uuid, customer_id, variant_id, packaging_type_id, special_price)
          VALUES (?, ?, ?, ?, ?)`,
         [generateUUID(), id, variant_id, packaging_type_id, special_price],
-        function(err) {
+        function (err) {
             if (err) return res.status(500).json({ error: err.message });
             res.json({ success: true, id: this.lastID });
         }
@@ -2914,7 +2914,7 @@ app.post('/api/customers/:id/prices', authenticateToken, requireAdmin, (req, res
 // ─── SUPPLIERS & PURCHASES ───────────────────────────────────────────────────
 app.get('/api/suppliers', (req, res) => {
     const isPaginated = req.query.paginate === 'true' || req.query.page !== undefined;
-    
+
     if (!isPaginated) {
         const query = `
             SELECT 
@@ -3075,7 +3075,7 @@ app.post('/api/suppliers', authenticateToken, (req, res) => {
         `INSERT INTO suppliers (uuid, name, company_name, phone, address, opening_balance, balance)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
         [uuid, name, company_name || '', phone || '', address || '', opBal, opBal],
-        function(err) {
+        function (err) {
             if (err) return res.status(500).json({ error: err.message });
             const supplierId = this.lastID;
 
@@ -3122,7 +3122,7 @@ app.put('/api/suppliers/:id', authenticateToken, (req, res) => {
                 opening_balance = ?, balance = balance + ? 
              WHERE id = ?`,
             [name, company_name || '', phone || '', address || '', newOpening, delta, id],
-            function(upErr) {
+            function (upErr) {
                 if (upErr) return res.status(500).json({ error: upErr.message });
                 if (this.changes === 0) return res.status(404).json({ error: 'Supplier not found' });
 
@@ -3174,12 +3174,12 @@ app.delete('/api/suppliers/:id', authenticateToken, (req, res) => {
         if (!supplier) return res.status(404).json({ error: 'Supplier not found' });
 
         if (Math.abs(supplier.balance) > 0.01) {
-            return res.status(400).json({ 
+            return res.status(400).json({
                 error: `Cannot delete supplier "${supplier.name}" with pending balance of Rs. ${supplier.balance.toLocaleString()}. Outstanding balance must be exactly Rs. 0 before deletion to protect ledger history.`
             });
         }
 
-        db.run(`UPDATE suppliers SET is_deleted = 1 WHERE id = ?`, [id], function(err) {
+        db.run(`UPDATE suppliers SET is_deleted = 1 WHERE id = ?`, [id], function (err) {
             if (err) return res.status(500).json({ error: err.message });
             logAudit(req.user.id, req.user.username, 'SOFT_DELETE_SUPPLIER', 'suppliers', id, `Soft deleted supplier ${supplier.name}`);
             res.json({ success: true, message: 'Supplier deleted successfully (soft-deleted)' });
@@ -3337,12 +3337,12 @@ app.post('/api/suppliers/:id/pay-fifo', authenticateToken, (req, res) => {
                     `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, payment_date, notes, created_at)
                      VALUES (?, 'supplier', ?, ?, ?, ?, ?, 'DEVICE-CASHIER-01', ?, ?, ?)`,
                     [
-                        paymentUUID, supplier_id, payAmount, payment_method || 'cash', 
+                        paymentUUID, supplier_id, payAmount, payment_method || 'cash',
                         reference_no || '', req.user.id, nowDate,
                         notes || `FIFO Payment settled across ${settledBills.length} purchase invoice(s)`,
                         nowTime
                     ],
-                    function(err) {
+                    function (err) {
                         if (err) {
                             db.run("ROLLBACK");
                             return res.status(500).json({ error: err.message });
@@ -3359,14 +3359,14 @@ app.post('/api/suppliers/:id/pay-fifo', authenticateToken, (req, res) => {
                                 nowDate,
                                 nowTime
                             ],
-                            function(err) {
+                            function (err) {
                                 if (err) {
                                     db.run("ROLLBACK");
                                     return res.status(500).json({ error: err.message });
                                 }
 
                                 // 4. Update Supplier Balance
-                                db.run(`UPDATE suppliers SET balance = balance - ? WHERE id = ?`, [payAmount, supplier_id], function(err) {
+                                db.run(`UPDATE suppliers SET balance = balance - ? WHERE id = ?`, [payAmount, supplier_id], function (err) {
                                     if (err) {
                                         db.run("ROLLBACK");
                                         return res.status(500).json({ error: err.message });
@@ -3463,7 +3463,7 @@ app.post('/api/customers/:id/pay-fifo', authenticateToken, (req, res) => {
                         notes || `FIFO Payment received across ${settledBills.length} sale invoice(s)`,
                         nowTime
                     ],
-                    function(err) {
+                    function (err) {
                         if (err) {
                             db.run("ROLLBACK");
                             return res.status(500).json({ error: err.message });
@@ -3481,14 +3481,14 @@ app.post('/api/customers/:id/pay-fifo', authenticateToken, (req, res) => {
                                 nowDate,
                                 nowTime
                             ],
-                            function(err) {
+                            function (err) {
                                 if (err) {
                                     db.run("ROLLBACK");
                                     return res.status(500).json({ error: err.message });
                                 }
 
                                 // 4. Update Customer Balance
-                                db.run(`UPDATE customers SET balance = balance - ? WHERE id = ?`, [payAmount, customer_id], function(err) {
+                                db.run(`UPDATE customers SET balance = balance - ? WHERE id = ?`, [payAmount, customer_id], function (err) {
                                     if (err) {
                                         db.run("ROLLBACK");
                                         return res.status(500).json({ error: err.message });
@@ -3537,8 +3537,8 @@ app.post('/api/sales/:id/pay', authenticateToken, (req, res) => {
 
             const currentRemaining = parseFloat(sale.remaining_balance) || 0;
             if (payAmount > currentRemaining + 0.01) {
-                return res.status(400).json({ 
-                    error: `Payment amount (Rs. ${payAmount.toLocaleString()}) exceeds remaining bill balance (Rs. ${currentRemaining.toLocaleString()})` 
+                return res.status(400).json({
+                    error: `Payment amount (Rs. ${payAmount.toLocaleString()}) exceeds remaining bill balance (Rs. ${currentRemaining.toLocaleString()})`
                 });
             }
 
@@ -3552,7 +3552,7 @@ app.post('/api/sales/:id/pay', authenticateToken, (req, res) => {
             db.run(
                 `UPDATE sales SET amount_paid = ?, remaining_balance = ?, payment_status = ? WHERE id = ?`,
                 [newPaid, newRemaining, newPaymentStatus, sale_id],
-                function(err) {
+                function (err) {
                     if (err) {
                         db.run("ROLLBACK");
                         return res.status(500).json({ error: err.message });
@@ -3571,7 +3571,7 @@ app.post('/api/sales/:id/pay', authenticateToken, (req, res) => {
                             notes || `Payment for Invoice ${sale.invoice_no}`,
                             nowTime
                         ],
-                        function(err) {
+                        function (err) {
                             if (err) {
                                 db.run("ROLLBACK");
                                 return res.status(500).json({ error: err.message });
@@ -3590,14 +3590,14 @@ app.post('/api/sales/:id/pay', authenticateToken, (req, res) => {
                                         nowDate,
                                         nowTime
                                     ],
-                                    function(err) {
+                                    function (err) {
                                         if (err) {
                                             db.run("ROLLBACK");
                                             return res.status(500).json({ error: err.message });
                                         }
 
                                         // 4. Update customer balance
-                                        db.run(`UPDATE customers SET balance = balance - ? WHERE id = ?`, [payAmount, sale.customer_id], function(err) {
+                                        db.run(`UPDATE customers SET balance = balance - ? WHERE id = ?`, [payAmount, sale.customer_id], function (err) {
                                             if (err) {
                                                 db.run("ROLLBACK");
                                                 return res.status(500).json({ error: err.message });
@@ -3687,7 +3687,7 @@ app.post('/api/purchases', authenticateToken, (req, res) => {
                 gross_amount || 0, discount || 0, additional_charges || 0, net_amount, amount_paid || 0,
                 remainingBalance, payment_method || 'cash', nowDate, nowTime
             ],
-            function(err) {
+            function (err) {
                 if (err) {
                     db.run("ROLLBACK");
                     return res.status(500).json({ error: err.message });
@@ -3940,7 +3940,7 @@ app.post('/api/payments', authenticateToken, (req, res) => {
             `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, payment_date, notes, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, 'DEVICE-CASHIER-01', ?, ?, ?)`,
             [paymentUUID, party_type, party_id, amount, payment_method || 'cash', reference_no || '', req.user.id, nowDate, notes || '', nowTime],
-            function(err) {
+            function (err) {
                 if (err) {
                     db.run("ROLLBACK");
                     return res.status(500).json({ error: err.message });
@@ -4203,7 +4203,7 @@ app.post('/api/expenses', authenticateToken, (req, res) => {
         `INSERT INTO expenses (uuid, category, amount, description, payment_method, expense_date, user_id)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
         [generateUUID(), category || 'Other', amount, description, payment_method || 'cash', expense_date || getLocalDate(), req.user.id],
-        function(err) {
+        function (err) {
             if (err) return res.status(500).json({ error: err.message });
             if ((payment_method || 'cash') === 'cash') {
                 db.run(`UPDATE cash_registers SET expenses = expenses + ? WHERE user_id = ? AND status = 'open'`, [amount, req.user.id]);
@@ -4229,7 +4229,7 @@ app.post('/api/cash-register/open', authenticateToken, (req, res) => {
         db.run(
             `INSERT INTO cash_registers (uuid, user_id, device_id, opening_cash, status) VALUES (?, ?, 'DEVICE-CASHIER-01', ?, 'open')`,
             [generateUUID(), req.user.id, opening_cash || 0],
-            function(err) {
+            function (err) {
                 if (err) return res.status(500).json({ error: err.message });
                 res.json({ success: true, registerId: this.lastID });
             }
@@ -4250,7 +4250,7 @@ app.post('/api/cash-register/close', authenticateToken, (req, res) => {
              SET closing_cash = ?, expected_cash = ?, actual_cash = ?, difference = ?, status = 'closed', closed_at = CURRENT_TIMESTAMP 
              WHERE id = ?`,
             [actual_cash || 0, expectedCash, actual_cash || 0, diff, reg.id],
-            function(err) {
+            function (err) {
                 if (err) return res.status(500).json({ error: err.message });
                 res.json({ success: true, expectedCash, actualCash: actual_cash, difference: diff });
             }
@@ -4471,7 +4471,7 @@ app.get('/api/reports/financial-summary', (req, res) => {
                         const recoveredDues = recRow ? Math.max(0, Number(recRow.recovered_dues)) : 0;
                         const expenses = expRow ? Number(expRow.total_expenses) : 0;
                         const stockPaid = supPayRow ? Math.max(0, Number(supPayRow.stock_paid)) : 0;
-                        
+
                         const totalReturns = refRow ? Number(refRow.total_returns) : 0;
                         const cashRefunds = refRow ? Number(refRow.cash_refunds) : 0;
                         const creditReturns = refRow ? Number(refRow.credit_returns) : 0;
@@ -4635,11 +4635,11 @@ app.put('/api/settings', authenticateToken, requireAdmin, (req, res) => {
         logAudit(req.user.id, req.user.username, 'UPDATE_SETTINGS', 'settings', null, settingsObj);
         // Refresh reminder schedule if reminder settings were modified
         if (settingsObj.wa_reminder_enabled !== undefined || settingsObj.wa_reminder_time !== undefined) {
-            try { schedulerService.scheduleReminderJob(); } catch(e) {}
+            try { schedulerService.scheduleReminderJob(); } catch (e) { }
         }
         // Refresh auto-sync scheduler if auto-sync settings were modified
         if (settingsObj.auto_sync_enabled !== undefined || settingsObj.sync_interval_minutes !== undefined) {
-            try { syncEngine.restartAutoSyncScheduler(); } catch(e) {}
+            try { syncEngine.restartAutoSyncScheduler(); } catch (e) { }
         }
         res.json({ success: true });
     });
@@ -4687,13 +4687,16 @@ app.post('/api/whatsapp/send-reminder', authenticateToken, async (req, res) => {
 });
 
 app.post('/api/whatsapp/send-pdf', authenticateToken, async (req, res) => {
-    const { customer_id, phone, pdf_base64, file_name, message, custom_ledger } = req.body;
+    const { customer_id, phone, pdf_base64, file_name, message, custom_ledger, thumbnail_base64 } = req.body;
     if (!customer_id && !phone) return res.status(400).json({ error: 'Customer ID or phone required' });
 
     try {
+        delete require.cache[require.resolve('./services/reminderService')];
+        const freshReminderService = require('./services/reminderService');
         const pdfBuffer = pdf_base64 ? Buffer.from(pdf_base64, 'base64') : null;
+        const thumbBuffer = thumbnail_base64 ? Buffer.from(thumbnail_base64, 'base64') : null;
         const fileName = file_name || 'Customer_Dues_Statement.pdf';
-        const result = await reminderService.sendCustomerDuesWithPdf(customer_id, pdfBuffer, fileName, message, phone, custom_ledger);
+        const result = await freshReminderService.sendCustomerDuesWithPdf(customer_id, pdfBuffer, fileName, message, phone, custom_ledger, thumbBuffer);
         res.json(result);
     } catch (e) {
         res.status(500).json({ error: e.message });
@@ -4754,7 +4757,7 @@ app.post('/api/users', authenticateToken, requireAdmin, (req, res) => {
     db.run(
         "INSERT INTO users (uuid, username, password, role, full_name, phone) VALUES (?, ?, ?, ?, ?, ?)",
         [uuid, username, password, role, full_name || '', phone || ''],
-        function(err) {
+        function (err) {
             if (err) return res.status(500).json({ error: err.message });
             logAudit(req.user.id, req.user.username, 'CREATE_USER', 'users', this.lastID, `Created ${role} user: ${username}`);
             res.json({ success: true, id: this.lastID, uuid, username, role });
@@ -4768,7 +4771,7 @@ app.delete('/api/users/:id', authenticateToken, requireAdmin, (req, res) => {
         return res.status(400).json({ error: 'Cannot delete current logged in admin user' });
     }
 
-    db.run("UPDATE users SET is_deleted = 1 WHERE id = ?", [id], function(err) {
+    db.run("UPDATE users SET is_deleted = 1 WHERE id = ?", [id], function (err) {
         if (err) return res.status(500).json({ error: err.message });
         logAudit(req.user.id, req.user.username, 'DELETE_USER', 'users', id, `Deactivated user ID ${id}`);
         res.json({ success: true });
@@ -4794,7 +4797,7 @@ app.post('/api/sales/returns', authenticateToken, (req, res) => {
                 `INSERT INTO sale_returns (uuid, sale_id, customer_id, user_id, total_refund, return_type, refund_method, status, remarks, created_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?)`,
                 [returnUUID, sale_id || null, customer_id || null, req.user.id, total_refund, return_type || 'saleable', refund_method || 'credit', remarks || 'Customer sale return', returnNow],
-                function(err) {
+                function (err) {
                     if (err) {
                         db.run("ROLLBACK");
                         return res.status(500).json({ error: err.message });
@@ -5213,7 +5216,7 @@ app.post('/api/purchases/returns', authenticateToken, (req, res) => {
             `INSERT INTO purchase_returns (uuid, purchase_id, supplier_id, user_id, total_amount, refund_method, remarks, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
             [returnUUID, purchase_id || null, supplier_id, req.user.id, total_amount, refund_method || 'credit', remarks || 'Supplier purchase return', returnNow],
-            function(err) {
+            function (err) {
                 if (err) {
                     db.run("ROLLBACK");
                     return res.status(500).json({ error: err.message });
@@ -5329,7 +5332,7 @@ try {
     try {
         const fallback = path.join(appDataDir, 'Backups');
         if (!fs.existsSync(fallback)) fs.mkdirSync(fallback, { recursive: true });
-    } catch (e2) {}
+    } catch (e2) { }
 }
 
 function getLiveDbPath() {
@@ -5368,7 +5371,7 @@ function getEffectiveBackupDir(requestedDir, callback) {
                 if (!fs.existsSync(dest)) fs.mkdirSync(dest, { recursive: true });
             } catch (err2) {
                 dest = path.join(appDataDir, 'Backups');
-                try { if (!fs.existsSync(dest)) fs.mkdirSync(dest, { recursive: true }); } catch (err3) {}
+                try { if (!fs.existsSync(dest)) fs.mkdirSync(dest, { recursive: true }); } catch (err3) { }
             }
         }
         callback(null, dest);
@@ -5419,13 +5422,13 @@ app.post('/api/system/backup', authenticateToken, requireAdmin, (req, res) => {
                 if (!vErr && fs.existsSync(targetPath)) {
                     const stats = fs.statSync(targetPath);
                     logAudit(req.user.id, req.user.username, 'CREATE_BACKUP', 'system', null, backupFileName);
-                    return res.json({ 
-                        success: true, 
-                        backupFileName, 
-                        path: targetPath, 
-                        targetFolder: destDir, 
-                        size: stats.size, 
-                        sizeFormatted: (stats.size > 1024 * 1024) 
+                    return res.json({
+                        success: true,
+                        backupFileName,
+                        path: targetPath,
+                        targetFolder: destDir,
+                        size: stats.size,
+                        sizeFormatted: (stats.size > 1024 * 1024)
                             ? (stats.size / (1024 * 1024)).toFixed(2) + ' MB'
                             : (stats.size / 1024).toFixed(1) + ' KB'
                     });
@@ -5435,13 +5438,13 @@ app.post('/api/system/backup', authenticateToken, requireAdmin, (req, res) => {
                     if (cErr) return res.status(500).json({ error: cErr.message });
                     const stats = fs.statSync(targetPath);
                     logAudit(req.user.id, req.user.username, 'CREATE_BACKUP', 'system', null, backupFileName);
-                    res.json({ 
-                        success: true, 
-                        backupFileName, 
-                        path: targetPath, 
-                        targetFolder: destDir, 
-                        size: stats.size, 
-                        sizeFormatted: (stats.size > 1024 * 1024) 
+                    res.json({
+                        success: true,
+                        backupFileName,
+                        path: targetPath,
+                        targetFolder: destDir,
+                        size: stats.size,
+                        sizeFormatted: (stats.size > 1024 * 1024)
                             ? (stats.size / (1024 * 1024)).toFixed(2) + ' MB'
                             : (stats.size / 1024).toFixed(1) + ' KB'
                     });
@@ -5458,7 +5461,7 @@ app.post('/api/system/compact', authenticateToken, requireAdmin, (req, res) => {
     let sizeBefore = 0;
     try {
         if (fs.existsSync(currentDbPath)) sizeBefore = fs.statSync(currentDbPath).size;
-    } catch (e) {}
+    } catch (e) { }
 
     if (typeof db.cleanAndCompactDatabase === 'function') {
         db.cleanAndCompactDatabase((err) => {
@@ -5466,7 +5469,7 @@ app.post('/api/system/compact', authenticateToken, requireAdmin, (req, res) => {
             let sizeAfter = 0;
             try {
                 if (fs.existsSync(currentDbPath)) sizeAfter = fs.statSync(currentDbPath).size;
-            } catch (e) {}
+            } catch (e) { }
             const freedBytes = Math.max(0, sizeBefore - sizeAfter);
             logAudit(req.user.id, req.user.username, 'COMPACT_DATABASE', 'system', null, `Freed: ${(freedBytes / 1024).toFixed(1)} KB`);
             res.json({
@@ -5505,7 +5508,7 @@ app.get('/api/system/backups', authenticateToken, requireAdmin, (req, res) => {
 app.post('/api/system/browse-folder', authenticateToken, requireAdmin, (req, res) => {
     const { exec } = require('child_process');
     const psCmd = `powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = 'Select Hilal Shop Database Backup Folder'; $f.ShowNewFolderButton = $true; if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $f.SelectedPath }"`;
-    
+
     exec(psCmd, { windowsHide: false, timeout: 60000 }, (err, stdout) => {
         if (err || !stdout || !stdout.trim()) {
             return res.json({ canceled: true });
@@ -5521,7 +5524,7 @@ app.get('/api/backup/status', authenticateToken, requireAdmin, (req, res) => {
     let dbSize = 0;
     try {
         if (fs.existsSync(currentDbPath)) dbSize = fs.statSync(currentDbPath).size;
-    } catch (e) {}
+    } catch (e) { }
 
     getEffectiveBackupDir(null, (dirErr, folder) => {
         let localFiles = [];
@@ -5531,7 +5534,7 @@ app.get('/api/backup/status', authenticateToken, requireAdmin, (req, res) => {
                     const stats = fs.statSync(path.join(folder, f));
                     return { fileName: f, size: stats.size, createdAt: stats.birthtime, path: path.join(folder, f) };
                 }).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-            } catch (e) {}
+            } catch (e) { }
         }
 
         db.get(`
@@ -5595,7 +5598,7 @@ app.get('/api/backup/settings', authenticateToken, requireAdmin, (req, res) => {
 // 3. Save Email Settings
 app.post('/api/backup/settings', authenticateToken, requireAdmin, (req, res) => {
     const { service, host, port, secure, user, pass, recipient, autoEnabled } = req.body;
-    
+
     const updates = [
         ['backup_email_service', service || 'gmail'],
         ['backup_email_host', host || 'smtp.gmail.com'],
@@ -5624,7 +5627,7 @@ app.post('/api/backup/settings', authenticateToken, requireAdmin, (req, res) => 
 // 3b. Save Backup Schedule Settings (Auto-Backup Time & Toggles)
 app.post('/api/backup/schedule', authenticateToken, requireAdmin, (req, res) => {
     const { localAutoEnabled, localBackupTime, emailAutoEnabled } = req.body;
-    
+
     const updates = [
         ['local_backup_auto_enabled', String(localAutoEnabled !== false)],
         ['local_backup_time', (localBackupTime || '23:59').trim()],
@@ -5728,8 +5731,8 @@ app.post('/api/backup/send-email', authenticateToken, requireAdmin, async (req, 
         const emailRecipient = reqRecipient || savedSettings['backup_email_recipient'] || emailUser;
 
         if (!emailUser || !emailPass) {
-            return res.status(400).json({ 
-                error: 'Email settings not configured. Please enter your Sender Email and App Password in the Email Settings section.' 
+            return res.status(400).json({
+                error: 'Email settings not configured. Please enter your Sender Email and App Password in the Email Settings section.'
             });
         }
 
@@ -5755,7 +5758,7 @@ app.post('/api/backup/send-email', authenticateToken, requireAdmin, async (req, 
         });
 
         const fileStats = fs.statSync(targetPath);
-        const sizeFormatted = fileStats.size > 1024 * 1024 
+        const sizeFormatted = fileStats.size > 1024 * 1024
             ? `${(fileStats.size / (1024 * 1024)).toFixed(2)} MB`
             : `${(fileStats.size / 1024).toFixed(1)} KB`;
 
@@ -5886,7 +5889,7 @@ app.listen(PORT, () => {
         try {
             db.run("DELETE FROM sync_queue WHERE status = 'SYNCED' AND created_at < datetime('now', '-3 days')");
             db.run("PRAGMA optimize");
-        } catch (e) {}
+        } catch (e) { }
     }, 15000);
 
     // Daily Automatic Database Compaction & Defragmentation (keeps file size under 5-8 MB)

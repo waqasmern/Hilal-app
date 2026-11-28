@@ -433,10 +433,148 @@ function generateSimpleStatementPdf(shopName, customerName, phone, balance, curr
     return generateCustomerLedgerPdf(shopName, { name: customerName, phone: phone, balance: balance }, []);
 }
 
+function escapeXml(str) {
+    if (!str) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+}
+
+/**
+ * Generate a rich, crisp JPEG thumbnail of the Statement of Accounts header card
+ * matching the exact visual structure from WhatsApp mobile screenshot:
+ * - Left side: "To", Customer Name, Address
+ * - Right side: Shop Name, Address, Pakistan, Email/Phone, "Statement of Accounts", Date Range
+ */
+async function generateStatementThumbnail(shopData, customer, dateRangeStr) {
+    try {
+        const sharp = require('sharp');
+        const rawShopName = (shopData && typeof shopData === 'object') ? shopData.shop_name : shopData;
+        const shopName = escapeXml((typeof rawShopName === 'string' && rawShopName.trim().length > 0 && rawShopName !== '[object Object]') ? rawShopName.trim() : 'Hilal Foods Solutions');
+        const shopAddress = escapeXml(((shopData && shopData.shop_address) || 'Main Bazaar, Timergara, KP').trim());
+        const shopEmail = escapeXml(((shopData && (shopData.shop_email || shopData.shop_phone)) || 'hilalwholesaler@gmail.com').trim());
+
+        const custName = escapeXml((customer.business_name || customer.name || 'Valued Client').trim());
+        const custAddress = escapeXml((customer.address || 'Timergara').trim());
+        const dateRange = escapeXml(dateRangeStr || 'Current Statement');
+
+        const svg = `
+<svg width="480" height="180" xmlns="http://www.w3.org/2000/svg">
+  <rect width="100%" height="100%" fill="#ffffff"/>
+  
+  <!-- Right Column: Shop Letterhead & Statement Title -->
+  <text x="455" y="30" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-weight="700" font-size="12" fill="#1f2937">${shopName}</text>
+  <text x="455" y="44" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="8.5" fill="#6b7280">${shopAddress}</text>
+  <text x="455" y="56" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="8.5" fill="#6b7280">Pakistan</text>
+  <text x="455" y="68" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="8.5" fill="#6b7280">${shopEmail}</text>
+  
+  <text x="455" y="98" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-weight="800" font-size="13" fill="#111827">Statement of Accounts</text>
+  <line x1="280" y1="104" x2="455" y2="104" stroke="#111827" stroke-width="1.2"/>
+  <text x="455" y="117" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="8" fill="#4b5563">${dateRange}</text>
+
+  <!-- Left Column: Billed To Customer -->
+  <text x="25" y="62" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="9" fill="#9ca3af">To</text>
+  <text x="25" y="78" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-weight="700" font-size="11" fill="#1f2937">${custName}</text>
+  <text x="25" y="92" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="9" fill="#4b5563">${custAddress}</text>
+</svg>
+`;
+        return await sharp(Buffer.from(svg)).jpeg({ quality: 92 }).toBuffer();
+    } catch (e) {
+        console.warn('[reminderService] generateStatementThumbnail failed:', e.message);
+        return null;
+    }
+}
+
+/**
+ * Generate a rich, crisp JPEG thumbnail of the Credit Note header card matching WhatsApp reference:
+ * - Left side: Shop Name, Address, Pakistan, Email
+ * - Right side: CREDIT NOTE, #CN-xxxxx, Credits Remaining, PKR xxx
+ */
+async function generateCreditNoteThumbnail(shopData, returnData, customer) {
+    try {
+        const sharp = require('sharp');
+        const rawShopName = (shopData && typeof shopData === 'object') ? shopData.shop_name : shopData;
+        const shopName = escapeXml((typeof rawShopName === 'string' && rawShopName.trim().length > 0 && rawShopName !== '[object Object]') ? rawShopName.trim() : 'Hilal Foods Solutions');
+        const shopAddress = escapeXml(((shopData && shopData.shop_address) || 'Main Bazaar, Timergara, KP').trim());
+        const shopEmail = escapeXml(((shopData && (shopData.shop_email || shopData.shop_phone)) || 'hilalwholesaler@gmail.com').trim());
+
+        const cnNumber = `CN-${String(returnData.id || 1).padStart(5, '0')}`;
+        const refundAmt = Number(returnData.total_refund || 0).toLocaleString();
+
+        const svg = `
+<svg width="480" height="180" xmlns="http://www.w3.org/2000/svg">
+  <rect width="100%" height="100%" fill="#ffffff"/>
+  <!-- Left side Shop details -->
+  <text x="25" y="32" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-weight="700" font-size="12" fill="#1f2937">${shopName}</text>
+  <text x="25" y="46" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="8.5" fill="#6b7280">${shopAddress}</text>
+  <text x="25" y="58" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="8.5" fill="#6b7280">Pakistan</text>
+  <text x="25" y="70" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="8.5" fill="#6b7280">${shopEmail}</text>
+  
+  <!-- Right side Credit Note details -->
+  <text x="455" y="38" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-weight="800" font-size="15" fill="#111827">CREDIT NOTE</text>
+  <text x="455" y="52" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="9" fill="#6b7280">#${cnNumber}</text>
+  <text x="455" y="72" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="8.5" fill="#6b7280">Credits Remaining</text>
+  <text x="455" y="88" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-weight="700" font-size="12" fill="#111827">PKR ${refundAmt}</text>
+</svg>
+`;
+        return await sharp(Buffer.from(svg)).jpeg({ quality: 92 }).toBuffer();
+    } catch (e) {
+        console.warn('[reminderService] generateCreditNoteThumbnail failed:', e.message);
+        return null;
+    }
+}
+
+/**
+ * Generate a rich, crisp JPEG thumbnail of the Wholesale Sale Invoice header card:
+ * - Left side: Shop Name, Address, Pakistan, Email, Billed To Customer
+ * - Right side: WHOLESALE INVOICE, Invoice #, Total Bill Amount
+ */
+async function generateInvoiceThumbnail(shopData, sale) {
+    try {
+        const sharp = require('sharp');
+        const rawShopName = (shopData && typeof shopData === 'object') ? shopData.shop_name : shopData;
+        const shopName = escapeXml((typeof rawShopName === 'string' && rawShopName.trim().length > 0 && rawShopName !== '[object Object]') ? rawShopName.trim() : 'Hilal Foods Solutions');
+        const shopAddress = escapeXml(((shopData && shopData.shop_address) || 'Main Bazaar, Timergara, KP').trim());
+        const shopEmail = escapeXml(((shopData && (shopData.shop_email || shopData.shop_phone)) || 'hilalwholesaler@gmail.com').trim());
+
+        const invNo = escapeXml(sale.invoice_no || 'INVOICE');
+        const custName = escapeXml((sale.customer_name || sale.customer || 'Wholesale Client').trim());
+        const netAmt = Number(sale.net_amount || 0).toLocaleString();
+
+        const svg = `
+<svg width="480" height="180" xmlns="http://www.w3.org/2000/svg">
+  <rect width="100%" height="100%" fill="#ffffff"/>
+  <!-- Left side Shop details -->
+  <text x="25" y="30" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-weight="700" font-size="12" fill="#1f2937">${shopName}</text>
+  <text x="25" y="44" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="8.5" fill="#6b7280">${shopAddress}</text>
+  <text x="25" y="56" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="8.5" fill="#6b7280">Pakistan</text>
+  <text x="25" y="68" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="8.5" fill="#6b7280">${shopEmail}</text>
+  
+  <text x="25" y="96" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="8.5" fill="#9ca3af">Billed To:</text>
+  <text x="25" y="112" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-weight="700" font-size="11" fill="#1f2937">${custName}</text>
+
+  <!-- Right side Invoice details -->
+  <text x="455" y="36" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-weight="800" font-size="14" fill="#111827">WHOLESALE INVOICE</text>
+  <text x="455" y="50" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="9" fill="#6b7280">Invoice #${invNo}</text>
+  <text x="455" y="70" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="8.5" fill="#6b7280">Total Bill Amount</text>
+  <text x="455" y="86" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif" font-weight="700" font-size="12" fill="#111827">PKR ${netAmt}</text>
+</svg>
+`;
+        return await sharp(Buffer.from(svg)).jpeg({ quality: 92 }).toBuffer();
+    } catch (e) {
+        console.warn('[reminderService] generateInvoiceThumbnail failed:', e.message);
+        return null;
+    }
+}
+
 /**
  * Send a Customer Dues Statement PDF attachment to a specific customer via WhatsApp
+ * Displays the statement header card preview at the top of the message (matching reference)
  */
-async function sendCustomerDuesWithPdf(customerId, pdfBuffer, fileName = 'Customer_Statement.pdf', customMessage = '', directPhone = '', customLedger = null) {
+async function sendCustomerDuesWithPdf(customerId, pdfBuffer, fileName = 'Customer_Statement.pdf', customMessage = '', directPhone = '', customLedger = null, passedThumbBuffer = null) {
     const waStatus = getStatus();
     if (waStatus.status !== 'connected') {
         throw new Error('WhatsApp is not connected. Please scan the QR code in Settings to connect WhatsApp.');
@@ -452,7 +590,7 @@ async function sendCustomerDuesWithPdf(customerId, pdfBuffer, fileName = 'Custom
 
             if (!cleanPhone) return reject(new Error('Customer has no phone number saved'));
 
-            const processPdf = (shopName, waTemplate, ledgerRows, bankAccounts = []) => {
+            const processPdf = async (shopData, waTemplate, ledgerRows, bankAccounts = []) => {
                 const dueAmt = Math.round(parseFloat(customer.balance) || 0);
                 let defaultCaption = '';
                 if (dueAmt > 0) {
@@ -467,14 +605,31 @@ async function sendCustomerDuesWithPdf(customerId, pdfBuffer, fileName = 'Custom
                     ? customMessage
                     : defaultCaption;
 
-                const finalBuffer = pdfBuffer || generateCustomerLedgerPdf(shopName, customer, ledgerRows || [], bankAccounts);
-                
+                const shopName = (shopData && shopData.shop_name) ? shopData.shop_name : 'Hilal Foods Solutions';
+                const finalBuffer = pdfBuffer || generateCustomerLedgerPdf(shopName, customer, ledgerRows || [], bankAccounts, shopData);
+
                 // Clean filename matching the screenshot: statement_CustomerOrShopName.pdf
                 const rawName = (customer.business_name || customer.name || 'Customer').trim().replace(/[^a-zA-Z0-9_-]/g, '');
                 const cleanFileName = `statement_${rawName || 'Account'}.pdf`;
                 const finalFileName = fileName || cleanFileName;
 
-                sendDocument(cleanPhone, finalBuffer, finalFileName, captionText, 'application/pdf')
+                // Format statement date range
+                const validEntryDates = (ledgerRows || [])
+                    .map(e => new Date(String(e.payment_date || e.created_at || '').replace(' ', 'T')))
+                    .filter(d => !isNaN(d.getTime()))
+                    .sort((a, b) => a - b);
+                const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+                const fmt = (d) => `${String(d.getDate()).padStart(2, '0')}-${months[d.getMonth()]}-${d.getFullYear()}`;
+                const dateRangeStr = validEntryDates.length > 0
+                    ? `${fmt(validEntryDates[0])} To ${fmt(validEntryDates[validEntryDates.length - 1])}`
+                    : `${fmt(new Date())}`;
+
+                let finalThumb = passedThumbBuffer;
+                if (!finalThumb) {
+                    finalThumb = await generateStatementThumbnail(shopData, customer, dateRangeStr);
+                }
+
+                sendDocument(cleanPhone, finalBuffer, finalFileName, captionText, 'application/pdf', finalThumb)
                     .then(() => {
                         db.run(`INSERT INTO whatsapp_reminders (customer_id, phone, amount, message, has_pdf, status, sent_at) VALUES (?, ?, ?, ?, 1, 'sent', datetime('now', 'localtime'))`,
                             [customer.id, cleanPhone, customer.balance, `[Statement PDF] ${finalFileName}`], () => { });
@@ -492,12 +647,20 @@ async function sendCustomerDuesWithPdf(customerId, pdfBuffer, fileName = 'Custom
             };
 
             db.all(`SELECT key, value FROM settings`, [], async (err, rows) => {
-                let shopName = 'Hilal Wholesaler Shop';
+                let shopData = {
+                    shop_name: 'Hilal Foods Solutions',
+                    shop_address: 'Main Bazaar, Timergara, KP, Pakistan',
+                    shop_phone: '0306-0888300',
+                    shop_email: 'hfs@gmail.com'
+                };
                 let waTemplate = null;
                 let bankAccounts = [];
                 if (!err && rows) {
                     rows.forEach(r => {
-                        if (r.key === 'shop_name') shopName = r.value;
+                        if (r.key === 'shop_name' && typeof r.value === 'string') shopData.shop_name = r.value;
+                        if (r.key === 'shop_address') shopData.shop_address = r.value;
+                        if (r.key === 'shop_phone') shopData.shop_phone = r.value;
+                        if (r.key === 'shop_email') shopData.shop_email = r.value;
                         if (r.key === 'wa_reminder_template') waTemplate = r.value;
                         if (r.key === 'bank_accounts') {
                             try {
@@ -509,11 +672,11 @@ async function sendCustomerDuesWithPdf(customerId, pdfBuffer, fileName = 'Custom
                 }
 
                 if (customLedger && Array.isArray(customLedger)) {
-                    return processPdf(shopName, waTemplate, customLedger, bankAccounts);
+                    return processPdf(shopData, waTemplate, customLedger, bankAccounts);
                 }
 
                 db.all(`SELECT * FROM customer_ledger WHERE customer_id = ? ORDER BY created_at ASC, id ASC`, [customerId], (err, ledgerRows) => {
-                    processPdf(shopName, waTemplate, ledgerRows || [], bankAccounts);
+                    processPdf(shopData, waTemplate, ledgerRows || [], bankAccounts);
                 });
             });
         });
@@ -973,7 +1136,7 @@ async function sendSaleBillReminder(saleId, customMessage, directPhone = '', cus
     }
 
     return new Promise((resolve, reject) => {
-        const processSale = (sale, items, shopData, bankAccounts = [], waBillTemplate = null) => {
+        const processSale = async (sale, items, shopData, bankAccounts = [], waBillTemplate = null) => {
             const cleanPhone = (directPhone && String(directPhone).trim()) ||
                 (sale.customer_phone && String(sale.customer_phone).trim()) ||
                 (sale.customer_mobile && String(sale.customer_mobile).trim());
@@ -995,7 +1158,14 @@ async function sendSaleBillReminder(saleId, customMessage, directPhone = '', cus
 
             const fileName = `Invoice_${sale.invoice_no || saleId}.pdf`;
 
-            sendDocument(cleanPhone, billPdfBuffer, fileName, messageText, 'application/pdf', passedThumbBuffer)
+            let finalThumb = passedThumbBuffer;
+            if (!finalThumb) {
+                try {
+                    finalThumb = await generateInvoiceThumbnail(shopData, sale);
+                } catch (_) { }
+            }
+
+            sendDocument(cleanPhone, billPdfBuffer, fileName, messageText, 'application/pdf', finalThumb)
                 .then(() => {
                     db.run(`INSERT INTO whatsapp_reminders (customer_id, phone, amount, message, has_pdf, status, sent_at) VALUES (?, ?, ?, ?, 1, 'sent', datetime('now', 'localtime'))`,
                         [sale.customer_id, cleanPhone, sale.remaining_balance || sale.net_amount, `[Bill PDF] ${sale.invoice_no}`], () => { });
@@ -1335,8 +1505,13 @@ async function sendCreditNoteWhatsApp(returnId, customMessage = '', directPhone 
 
                     const caption = customMessage !== undefined && customMessage !== null ? customMessage : '';
 
+                    let finalThumb = null;
                     try {
-                        await sendDocument(cleanPhone, pdfBuffer, fileName, caption, 'application/pdf');
+                        finalThumb = await generateCreditNoteThumbnail(shopData, retRow, customer);
+                    } catch (_) { }
+
+                    try {
+                        await sendDocument(cleanPhone, pdfBuffer, fileName, caption, 'application/pdf', finalThumb);
                         db.run(`INSERT INTO whatsapp_reminders (customer_id, phone, amount, message, has_pdf, status, sent_at) VALUES (?, ?, ?, ?, 1, 'sent', datetime('now', 'localtime'))`,
                             [retRow.customer_id, cleanPhone, retRow.total_refund, `[Credit Note PDF] ${fileName}`], () => { });
 
