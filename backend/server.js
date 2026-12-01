@@ -1285,6 +1285,68 @@ function resolveOrCreateWalkinCustomer(walkinName, walkinPhone, walkinAddress, c
     }
 }
 
+/**
+ * Helper to generate simple, sequential, collision-free invoice numbers like INV-01, INV-02.
+ * Reads invoice_prefix and next_invoice_number from settings, guards against collisions,
+ * and increments next_invoice_number in settings.
+ */
+function getNextInvoiceNumber(db, callback) {
+    db.get("SELECT value FROM settings WHERE key = 'invoice_prefix'", [], (err, prefixRow) => {
+        const prefix = (prefixRow && prefixRow.value && prefixRow.value.trim().length > 0)
+            ? prefixRow.value.trim()
+            : 'INV-';
+
+        db.all("SELECT invoice_no FROM sales", [], (err, salesRows) => {
+            let maxSeq = 0;
+            const existingInvoices = new Set();
+
+            if (salesRows && salesRows.length > 0) {
+                const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const reg = new RegExp(`^${escapedPrefix}(\\d+)$`, 'i');
+                const defaultInvReg = /^INV-(\\d+)$/i;
+
+                for (const row of salesRows) {
+                    if (!row.invoice_no) continue;
+                    existingInvoices.add(row.invoice_no.toUpperCase());
+                    const m = row.invoice_no.match(reg) || row.invoice_no.match(defaultInvReg);
+                    if (m) {
+                        const n = parseInt(m[1], 10);
+                        // Ignore legacy 6+ digit random numbers like INV-121209-46 or INV-339733
+                        if (!isNaN(n) && n < 100000 && n > maxSeq) {
+                            maxSeq = n;
+                        }
+                    }
+                }
+            }
+
+            db.get("SELECT value FROM settings WHERE key = 'next_invoice_number'", [], (err, nextRow) => {
+                let candidateNum = maxSeq + 1;
+                if (nextRow && nextRow.value) {
+                    const settingVal = parseInt(nextRow.value, 10);
+                    if (!isNaN(settingVal) && settingVal > candidateNum) {
+                        candidateNum = settingVal;
+                    }
+                }
+
+                let candidateInvoice = `${prefix}${String(candidateNum).padStart(2, '0')}`;
+                while (existingInvoices.has(candidateInvoice.toUpperCase())) {
+                    candidateNum++;
+                    candidateInvoice = `${prefix}${String(candidateNum).padStart(2, '0')}`;
+                }
+
+                // Increment and persist the next invoice counter in settings
+                db.run(
+                    "INSERT INTO settings (key, value) VALUES ('next_invoice_number', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [String(candidateNum + 1)],
+                    () => {
+                        callback(null, candidateInvoice);
+                    }
+                );
+            });
+        });
+    });
+}
+
 // ─── WHOLESALE POS & SALES ───────────────────────────────────────────────────
 app.post('/api/sales', authenticateToken, (req, res) => {
     const {
@@ -1382,32 +1444,36 @@ app.post('/api/sales', authenticateToken, (req, res) => {
             }
 
             function executeSaleProcess() {
-                db.run("BEGIN TRANSACTION");
+                getNextInvoiceNumber(db, (invErr, generatedInvoiceNo) => {
+                    const invoiceNo = (req.body.invoice_no && String(req.body.invoice_no).trim().length > 0)
+                        ? String(req.body.invoice_no).trim()
+                        : (generatedInvoiceNo || 'INV-01');
 
-                const saleUUID = generateUUID();
-                const invoiceNo = `INV-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`;
-                const finalRemarks = remarks || (party_type === 'walkin' && walkin_name ? `Walk-in: ${walkin_name} ${walkin_phone ? '(' + walkin_phone + ')' : ''}` : '');
+                    db.run("BEGIN TRANSACTION");
 
-                const saleNow = getLocalNow();
-                const saleDate = getLocalDate();
+                    const saleUUID = generateUUID();
+                    const finalRemarks = remarks || (party_type === 'walkin' && walkin_name ? `Walk-in: ${walkin_name} ${walkin_phone ? '(' + walkin_phone + ')' : ''}` : '');
 
-                db.run(
-                    `INSERT INTO sales (
-                        uuid, invoice_no, customer_id, supplier_id, user_id, device_id, gross_amount, discount, 
-                        special_discount, additional_charges, net_amount, amount_paid, initial_amount_paid, remaining_balance, 
-                        status, payment_status, payment_method, remarks, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?)`,
-                    [
-                        saleUUID, invoiceNo, effectiveCustomerId || null, supplier_id || null, req.user.id, device_id || 'DEVICE-CASHIER-01',
-                        gross_amount || 0, discount || 0, special_discount || 0, additional_charges || 0,
-                        net_amount, effectiveAmountPaid, effectiveAmountPaid, remainingBalance, paymentStatus, payment_method || 'cash', finalRemarks,
-                        saleNow
-                    ],
-                    function (err) {
-                        if (err) {
-                            db.run("ROLLBACK");
-                            return res.status(500).json({ error: err.message });
-                        }
+                    const saleNow = getLocalNow();
+                    const saleDate = getLocalDate();
+
+                    db.run(
+                        `INSERT INTO sales (
+                            uuid, invoice_no, customer_id, supplier_id, user_id, device_id, gross_amount, discount, 
+                            special_discount, additional_charges, net_amount, amount_paid, initial_amount_paid, remaining_balance, 
+                            status, payment_status, payment_method, remarks, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?)`,
+                        [
+                            saleUUID, invoiceNo, effectiveCustomerId || null, supplier_id || null, req.user.id, device_id || 'DEVICE-CASHIER-01',
+                            gross_amount || 0, discount || 0, special_discount || 0, additional_charges || 0,
+                            net_amount, effectiveAmountPaid, effectiveAmountPaid, remainingBalance, paymentStatus, payment_method || 'cash', finalRemarks,
+                            saleNow
+                        ],
+                        function (err) {
+                            if (err) {
+                                db.run("ROLLBACK");
+                                return res.status(500).json({ error: err.message });
+                            }
                         const saleId = this.lastID;
 
                         const itemStmt = db.prepare(`
@@ -1524,6 +1590,7 @@ app.post('/api/sales', authenticateToken, (req, res) => {
                         });
                     }
                 );
+                });
             }
         });
     };

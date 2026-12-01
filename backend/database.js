@@ -666,6 +666,8 @@ function seedInitialData() {
             stmt.run('online_sync_enabled', 'false');
             stmt.run('server_url', 'http://localhost:5000');
             stmt.run('wa_bill_template', 'السلام علیکم {customer_name} صاحب،\n\nیہ {shop_name} سے آپ کا بل نمبر *{invoice_no}* ہے۔\n\nکل رقم: Rs. {net_amount}\nوصول شدہ: Rs. {paid_amount}\nبقایا واجب الادا رقم: *Rs. {due_amount}*\n\nشکریہ!\n{shop_name}');
+            stmt.run('invoice_prefix', 'INV-');
+            stmt.run('next_invoice_number', '1');
             stmt.finalize();
             console.log('Seeded default shop settings.');
         }
@@ -741,6 +743,29 @@ function seedInitialData() {
             WHERE id = NEW.id;
         END;
     `);
+
+    // Auto-migrate legacy invoices (INV-xxxxxx-xx) to clean sequential format (INV-01, INV-02) on client startup
+    autoMigrateLegacyInvoices(db);
+}
+
+function autoMigrateLegacyInvoices(targetDb) {
+    targetDb.get("SELECT value FROM settings WHERE key = 'legacy_invoices_migrated'", [], (err, row) => {
+        if (!err && row && row.value === 'true') {
+            return; // Already migrated, zero overhead
+        }
+        try {
+            const { executeMigration } = require('./scripts/migrate_invoices');
+            executeMigration(targetDb).then((result) => {
+                if (result && result.migrated > 0) {
+                    console.log(`[Invoice Migration] Successfully auto-migrated ${result.migrated} legacy invoices to clean format.`);
+                }
+            }).catch((migErr) => {
+                console.error('[Invoice Migration] Automatic migration error:', migErr.message);
+            });
+        } catch (e) {
+            console.warn('[Invoice Migration] Auto-migration skipped:', e.message);
+        }
+    });
 }
 
 let isMaintenanceLocked = false;

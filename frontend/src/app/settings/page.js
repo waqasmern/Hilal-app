@@ -52,7 +52,9 @@ export default function SettingsPage() {
         auto_print_format: 'a4',
         default_print_format: 'a4',
         auto_scale_item_discount: 'true',
-        prevent_zero_stock_sales: 'false'
+        prevent_zero_stock_sales: 'false',
+        invoice_prefix: 'INV-',
+        next_invoice_number: '1'
     });
 
     const [saving, setSaving] = useState(false);
@@ -910,6 +912,60 @@ export default function SettingsPage() {
                                     onChange={(e) => setSettings({ ...settings, shop_ntn: e.target.value })}
                                     className="w-full p-2 border border-gray-300 rounded-lg font-medium text-xs focus:ring-1 focus:ring-gray-900 outline-none"
                                 />
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* INVOICE NUMBERING FORMAT & SEQUENCE */}
+                    <div className="p-4 rounded-xl border border-gray-200 bg-white space-y-3 shadow-2xs">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-100 pb-2">
+                            <div>
+                                <h3 className="font-bold text-xs sm:text-sm text-gray-900 flex items-center gap-2">
+                                    <span>🧾</span>
+                                    <span>Invoice Numbering Format & Sequence</span>
+                                </h3>
+                                <p className="text-[11px] text-gray-500">
+                                    Configure simple, clean invoice numbers for bills and WhatsApp receipts (e.g. INV-01, INV-02).
+                                </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <span className="text-[10px] uppercase font-bold text-gray-400">Next Live Invoice:</span>
+                                <span className="px-2.5 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono font-bold text-xs rounded-md shadow-2xs">
+                                    {(settings.invoice_prefix || 'INV-') + String(settings.next_invoice_number || '1').padStart(2, '0')}
+                                </span>
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <label className="block font-bold text-gray-700 text-xs mb-1">
+                                    Invoice Prefix
+                                </label>
+                                <input
+                                    type="text"
+                                    value={settings.invoice_prefix || ''}
+                                    placeholder="INV-"
+                                    onChange={(e) => setSettings({ ...settings, invoice_prefix: e.target.value.toUpperCase() })}
+                                    className="w-full p-2 border border-gray-300 rounded-lg font-mono font-semibold text-xs focus:ring-1 focus:ring-gray-900 outline-none uppercase"
+                                />
+                                <p className="text-[10px] text-gray-400 mt-1">
+                                    Default is <code className="text-gray-700 font-bold">INV-</code>.
+                                </p>
+                            </div>
+                            <div>
+                                <label className="block font-bold text-gray-700 text-xs mb-1">
+                                    Next Invoice Sequence Number
+                                </label>
+                                <input
+                                    type="number"
+                                    min="1"
+                                    value={settings.next_invoice_number || '1'}
+                                    onChange={(e) => setSettings({ ...settings, next_invoice_number: e.target.value })}
+                                    className="w-full p-2 border border-gray-300 rounded-lg font-mono font-semibold text-xs focus:ring-1 focus:ring-gray-900 outline-none"
+                                />
+                                <p className="text-[10px] text-gray-400 mt-1">
+                                    Start or continue counting from this number (e.g. 1 for INV-01, 100 for INV-100).
+                                </p>
                             </div>
                         </div>
                     </div>

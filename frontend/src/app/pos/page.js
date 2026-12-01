@@ -17,7 +17,7 @@ import ThermalReceipt from '../components/ThermalReceipt';
 import WholesaleA4InvoiceModal from '../components/WholesaleA4InvoiceModal';
 import WalkinCreditModal from '../components/WalkinCreditModal';
 import { triggerPrintHtml, generateThermalReceiptHtml, generateWholesaleInvoiceA4Html, truncateItemName, formatPackShort, downloadAndOpenPdf, generateA4PdfBase64, generateA4PdfWithThumbnail, formatSaleBillWhatsAppMessage } from '../../lib/printHelper';
-import { playBarcodeBeep } from '../../lib/barcodeGenerator';
+import { playBarcodeBeep, generateCode39Svg } from '../../lib/barcodeGenerator';
 import { apiUrl, resolveMediaUrl } from '../../lib/api';
 
 function parseDate(dateInput) {
@@ -2796,25 +2796,48 @@ export default function POSPage() {
                                         {/* RIGHT SIDE: Invoice & Customer Details */}
                                         <div className="space-y-2 text-xs text-left md:text-right flex flex-col justify-between">
                                             {/* Invoice Meta Box */}
-                                            <div className="bg-gray-50/90 border border-gray-200 rounded-xl p-2.5 space-y-1.5 shadow-2xs">
-                                                <div className="flex justify-between md:justify-end md:gap-4 items-center">
-                                                    <span className="font-bold text-gray-500 text-[11px] uppercase tracking-wider">Invoice # :</span>
-                                                    <span className="font-black font-mono text-sm text-[#0B3B7B]">{cart.editingInvoiceNo || 'PREVIEW'}</span>
+                                            <div className="bg-gray-50/90 border border-gray-200 rounded-xl p-2.5 shadow-2xs flex items-center justify-between gap-2.5">
+                                                {/* LEFT SIDE: Scannable Invoice Barcode */}
+                                                <div className="bg-white border border-gray-200 rounded-lg px-2 py-1 flex items-center justify-center shrink-0 max-w-[150px] overflow-hidden">
+                                                    <div
+                                                        className="flex items-center justify-center w-full"
+                                                        dangerouslySetInnerHTML={{
+                                                            __html: generateCode39Svg(String(cart.editingInvoiceNo || 'PREVIEW'), {
+                                                                height: 30,
+                                                                narrowWidth: 0.9,
+                                                                wideWidth: 2.2,
+                                                                charGap: 0.9,
+                                                                quietZone: 5,
+                                                                showText: true,
+                                                                fontSize: 8.5,
+                                                                fillColor: '#111827',
+                                                                bgColor: '#ffffff'
+                                                            })
+                                                        }}
+                                                    />
                                                 </div>
-                                                <div className="flex justify-between md:justify-end md:gap-4 items-center">
-                                                    <span className="font-semibold text-gray-600 text-[11px]">Invoice Date:</span>
-                                                    <span className="font-bold text-gray-900">{new Date().toLocaleDateString()}</span>
-                                                </div>
-                                                <div className="flex justify-between md:justify-end md:gap-4 items-center">
-                                                    <span className="font-semibold text-gray-600 text-[11px]">Payment Status:</span>
-                                                    <span className={`px-2.5 py-0.5 rounded-md text-[10.5px] font-black uppercase tracking-wider border shadow-2xs ${remainingBalance <= 0
-                                                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                                        : (parseFloat(cashReceived) > 0 || (cart.amount_paid !== undefined && cart.amount_paid > 0))
-                                                            ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                                            : 'bg-rose-100 text-rose-800 border-rose-300'
-                                                        }`}>
-                                                        {remainingBalance <= 0 ? 'PAID' : ((parseFloat(cashReceived) > 0 || (cart.amount_paid !== undefined && cart.amount_paid > 0)) ? 'PARTIAL' : 'PENDING')}
-                                                    </span>
+
+                                                {/* RIGHT SIDE: Invoice #, Date, Status */}
+                                                <div className="space-y-1.5 flex-1 min-w-0">
+                                                    <div className="flex justify-between md:justify-end md:gap-3 items-center">
+                                                        <span className="font-bold text-gray-500 text-[11px] uppercase tracking-wider whitespace-nowrap">Invoice # :</span>
+                                                        <span className="font-black font-mono text-sm text-[#0B3B7B] whitespace-nowrap">{cart.editingInvoiceNo || 'PREVIEW'}</span>
+                                                    </div>
+                                                    <div className="flex justify-between md:justify-end md:gap-3 items-center">
+                                                        <span className="font-semibold text-gray-600 text-[11px] whitespace-nowrap">Invoice Date:</span>
+                                                        <span className="font-bold text-gray-900 whitespace-nowrap">{new Date().toLocaleDateString()}</span>
+                                                    </div>
+                                                    <div className="flex justify-between md:justify-end md:gap-3 items-center">
+                                                        <span className="font-semibold text-gray-600 text-[11px] whitespace-nowrap">Payment Status:</span>
+                                                        <span className={`px-2.5 py-0.5 rounded-md text-[10.5px] font-black uppercase tracking-wider border shadow-2xs whitespace-nowrap ${remainingBalance <= 0
+                                                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                                            : (parseFloat(cashReceived) > 0 || (cart.amount_paid !== undefined && cart.amount_paid > 0))
+                                                                ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                                                : 'bg-rose-100 text-rose-800 border-rose-300'
+                                                            }`}>
+                                                            {remainingBalance <= 0 ? 'PAID' : ((parseFloat(cashReceived) > 0 || (cart.amount_paid !== undefined && cart.amount_paid > 0)) ? 'PARTIAL' : 'PENDING')}
+                                                        </span>
+                                                    </div>
                                                 </div>
                                             </div>
 

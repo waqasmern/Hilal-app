@@ -4,6 +4,7 @@ import {
     IconPrinter, IconWhatsApp, IconDownload, IconReceipt, IconClose, IconSpinner, IconExternalLink
 } from './Icons';
 import { triggerPrintHtml, generateWholesaleInvoiceA4Html, generateThermalReceiptHtml, downloadAndOpenPdf, generateA4PdfBase64, generateA4PdfWithThumbnail } from '../../lib/printHelper';
+import { generateCode39Svg } from '../../lib/barcodeGenerator';
 
 export function parseDate(dateInput) {
     if (!dateInput) return null;
@@ -422,28 +423,51 @@ export default function WholesaleA4InvoiceModal({
                                                 {/* RIGHT SIDE: Invoice Meta & Customer Details */}
                                                 <div className="space-y-2.5 text-sm text-left md:text-right flex flex-col justify-between">
                                                     {/* Invoice Meta Box */}
-                                                    <div className="bg-gray-50/90 border border-gray-300 rounded-xl p-3 space-y-1.5 shadow-2xs">
-                                                        <div className="flex justify-between md:justify-end md:gap-4 items-center">
-                                                            <span className="font-extrabold text-gray-800 text-xs sm:text-sm uppercase tracking-wider">INVOICE # :</span>
-                                                            <span className="font-black font-mono text-base sm:text-lg text-[#B8860B]">{invoice.invoice_no || invoice.id}</span>
+                                                    <div className="bg-gray-50/90 border border-gray-300 rounded-xl p-3 shadow-2xs flex items-center justify-between gap-3">
+                                                        {/* LEFT SIDE: Scannable Invoice Barcode */}
+                                                        <div className="bg-white border border-gray-200 rounded-lg px-2 py-1.5 flex items-center justify-center shrink-0 max-w-[165px] overflow-hidden">
+                                                            <div
+                                                                className="flex items-center justify-center w-full"
+                                                                dangerouslySetInnerHTML={{
+                                                                    __html: generateCode39Svg(String(invoice.invoice_no || invoice.id || 'INV-01'), {
+                                                                        height: 36,
+                                                                        narrowWidth: 1.0,
+                                                                        wideWidth: 2.5,
+                                                                        charGap: 1.0,
+                                                                        quietZone: 6,
+                                                                        showText: true,
+                                                                        fontSize: 9.5,
+                                                                        fillColor: '#111827',
+                                                                        bgColor: '#ffffff'
+                                                                    })
+                                                                }}
+                                                            />
                                                         </div>
-                                                        <div className="flex justify-between md:justify-end md:gap-4 items-center">
-                                                            <span className="font-extrabold text-gray-800 text-xs sm:text-sm">Invoice Date:</span>
-                                                            <span className="font-black text-gray-900 font-mono text-xs sm:text-sm">
-                                                                {parseDate(invoice.created_at)?.toLocaleDateString() || new Date().toLocaleDateString()}
-                                                            </span>
-                                                        </div>
-                                                        <div className="flex justify-between md:justify-end md:gap-4 items-center">
-                                                            <span className="font-extrabold text-gray-800 text-xs sm:text-sm">Payment Status:</span>
-                                                            <span className={`px-2.5 py-0.5 rounded-md text-xs font-black uppercase tracking-wider border shadow-2xs ${
-                                                                status === 'PAID'
-                                                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                                                    : status === 'PARTIAL'
-                                                                        ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                                                        : 'bg-rose-100 text-rose-800 border-rose-300'
-                                                            }`}>
-                                                                {status}
-                                                            </span>
+
+                                                        {/* RIGHT SIDE: INVOICE #, Invoice Date, Payment Status */}
+                                                        <div className="space-y-1.5 flex-1 min-w-0">
+                                                            <div className="flex justify-between md:justify-end md:gap-3 items-center">
+                                                                <span className="font-extrabold text-gray-800 text-xs sm:text-sm uppercase tracking-wider whitespace-nowrap">INVOICE # :</span>
+                                                                <span className="font-black font-mono text-base sm:text-lg text-[#B8860B] whitespace-nowrap">{invoice.invoice_no || invoice.id}</span>
+                                                            </div>
+                                                            <div className="flex justify-between md:justify-end md:gap-3 items-center">
+                                                                <span className="font-extrabold text-gray-800 text-xs sm:text-sm whitespace-nowrap">Invoice Date:</span>
+                                                                <span className="font-black text-gray-900 font-mono text-xs sm:text-sm whitespace-nowrap">
+                                                                    {parseDate(invoice.created_at)?.toLocaleDateString() || new Date().toLocaleDateString()}
+                                                                </span>
+                                                            </div>
+                                                            <div className="flex justify-between md:justify-end md:gap-3 items-center">
+                                                                <span className="font-extrabold text-gray-800 text-xs sm:text-sm whitespace-nowrap">Payment Status:</span>
+                                                                <span className={`px-2.5 py-0.5 rounded-md text-xs font-black uppercase tracking-wider border shadow-2xs whitespace-nowrap ${
+                                                                    status === 'PAID'
+                                                                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                                                        : status === 'PARTIAL'
+                                                                            ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                                                            : 'bg-rose-100 text-rose-800 border-rose-300'
+                                                                }`}>
+                                                                    {status}
+                                                                </span>
+                                                            </div>
                                                         </div>
                                                     </div>
 

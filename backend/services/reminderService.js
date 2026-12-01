@@ -236,7 +236,6 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
         textRight(559, shopY, shopEmail, '/F1', 9.5, 0.3, 0.3, 0.3);
         shopY -= 13;
     }
-
     // 2. LOWER HEADER ROW: LEFT = CUSTOMER "To" BLOCK | RIGHT = "Statement of Accounts" + DATE RANGE
     const customerName = (customer.name || 'Customer').trim();
     const businessName = (customer.business_name || '').trim();
@@ -1148,9 +1147,16 @@ async function sendSaleBillReminder(saleId, customMessage, directPhone = '', cus
                 ? rawShopName.trim()
                 : 'Hilal Foods Solutions';
 
-            const messageText = (customMessage && customMessage.trim().length > 0 && !customMessage.includes('[object Object]'))
+            let messageText = (customMessage && customMessage.trim().length > 0 && !customMessage.includes('[object Object]'))
                 ? customMessage
                 : buildSaleBillMessage(waBillTemplate, sale, shopName);
+
+            if (messageText.includes('[object Object]')) {
+                messageText = buildSaleBillMessage(waBillTemplate, sale, shopName);
+            }
+            if (messageText.includes('[object Object]')) {
+                messageText = messageText.replace(/\[object Object\]/g, shopName);
+            }
 
             const billPdfBuffer = (passedPdfBuffer && Buffer.isBuffer(passedPdfBuffer) && passedPdfBuffer.length > 0)
                 ? passedPdfBuffer
@@ -1158,11 +1164,13 @@ async function sendSaleBillReminder(saleId, customMessage, directPhone = '', cus
 
             const fileName = `Invoice_${sale.invoice_no || saleId}.pdf`;
 
-            let finalThumb = passedThumbBuffer;
-            if (!finalThumb) {
-                try {
-                    finalThumb = await generateInvoiceThumbnail(shopData, sale);
-                } catch (_) { }
+            // Always generate rich, crisp 480x180 document card preview thumbnail for WhatsApp
+            let finalThumb = null;
+            try {
+                finalThumb = await generateInvoiceThumbnail(shopData, sale);
+            } catch (_) { }
+            if (!finalThumb && passedThumbBuffer) {
+                finalThumb = passedThumbBuffer;
             }
 
             sendDocument(cleanPhone, billPdfBuffer, fileName, messageText, 'application/pdf', finalThumb)
@@ -1536,6 +1544,9 @@ module.exports = {
     generateSimpleBillPdf,
     generateCustomerLedgerPdf,
     generateCreditNotePdf,
+    generateInvoiceThumbnail,
+    generateStatementThumbnail,
+    generateCreditNoteThumbnail,
     sendCreditNoteWhatsApp,
     numberToWords
 };

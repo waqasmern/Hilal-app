@@ -548,7 +548,7 @@ export default function SalesHistoryPage() {
             const refSale = sales.find(s => s.invoice_no === p.reference_no);
             const extractedInvoice = (p.reference_no && p.reference_no.startsWith('INV-'))
                 ? p.reference_no
-                : (p.notes && p.notes.match(/INV-\d+-\d+/)?.[0]) || null;
+                : (p.notes && p.notes.match(/INV-[A-Za-z0-9_-]+/i)?.[0]) || null;
             const targetBillRef = p.original_sale_id || refSale?.id || extractedInvoice;
 
             return {

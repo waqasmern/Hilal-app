@@ -4,6 +4,8 @@
  * with graceful fallback to standard browser printing when in web mode.
  */
 
+import { generateCode39Svg } from './barcodeGenerator';
+
 export function isElectronRenderer() {
     return (
         typeof window !== 'undefined' &&
@@ -1108,20 +1110,35 @@ export function generateWholesaleInvoiceA4Html(inv, settings = {}, prevBal = 0, 
 
                             <!-- RIGHT SIDE: INVOICE META & CUSTOMER DETAILS -->
                             <td style="width: 50%; vertical-align: top; text-align: right; padding-left: 12px;">
-                                <div style="background: #f9fafb; border: 1px solid #d1d5db; border-radius: 8px; padding: 7px 10px; margin-bottom: 7px; text-align: right;">
-                                    <div style="margin-bottom: 3px;">
-                                        <span style="font-weight: 800; color: #374151; font-size: 12px;">INVOICE # : </span>
-                                        <span style="font-family: monospace; font-weight: 900; font-size: 15px; color: #B8860B;">${inv.invoice_no || inv.id}</span>
+                                <div style="background: #f9fafb; border: 1px solid #d1d5db; border-radius: 8px; padding: 7px 10px; margin-bottom: 7px; display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+                                    <div style="background: #ffffff; border: 1px solid #e5e7eb; border-radius: 6px; padding: 4px 6px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; max-width: 155px; overflow: hidden;">
+                                        ${generateCode39Svg(String(inv.invoice_no || inv.id || 'INV-01'), {
+                                            height: 32,
+                                            narrowWidth: 0.95,
+                                            wideWidth: 2.4,
+                                            charGap: 0.95,
+                                            quietZone: 5,
+                                            showText: true,
+                                            fontSize: 9,
+                                            fillColor: '#111827',
+                                            bgColor: '#ffffff'
+                                        })}
                                     </div>
-                                    <div style="margin-bottom: 3px;">
-                                        <span style="font-weight: 800; color: #111827; font-size: 11.5px;">Invoice Date: </span>
-                                        <span style="font-family: monospace; font-weight: 900; font-size: 11.5px;">${formattedDate}</span>
-                                    </div>
-                                    <div>
-                                        <span style="font-weight: 800; color: #111827; font-size: 11.5px;">Payment Status: </span>
-                                        <span style="display: inline-block; padding: 1.5px 8px; border-radius: 4px; font-size: 10.5px; font-weight: 900; text-transform: uppercase; background: ${statusBg}; color: ${statusColor}; border: 1px solid ${statusBorder};">
-                                            ${status}
-                                        </span>
+                                    <div style="text-align: right; flex: 1;">
+                                        <div style="margin-bottom: 3px; white-space: nowrap;">
+                                            <span style="font-weight: 800; color: #374151; font-size: 12px;">INVOICE # : </span>
+                                            <span style="font-family: monospace; font-weight: 900; font-size: 15px; color: #B8860B;">${inv.invoice_no || inv.id}</span>
+                                        </div>
+                                        <div style="margin-bottom: 3px; white-space: nowrap;">
+                                            <span style="font-weight: 800; color: #111827; font-size: 11.5px;">Invoice Date: </span>
+                                            <span style="font-family: monospace; font-weight: 900; font-size: 11.5px;">${formattedDate}</span>
+                                        </div>
+                                        <div style="white-space: nowrap;">
+                                            <span style="font-weight: 800; color: #111827; font-size: 11.5px;">Payment Status: </span>
+                                            <span style="display: inline-block; padding: 1.5px 8px; border-radius: 4px; font-size: 10.5px; font-weight: 900; text-transform: uppercase; background: ${statusBg}; color: ${statusColor}; border: 1px solid ${statusBorder};">
+                                                ${status}
+                                            </span>
+                                        </div>
                                     </div>
                                 </div>
 

@@ -325,6 +325,9 @@ const initialSettings = {
     auto_print_sale: 'true',
     default_print_format: 'thermal',
     auto_scale_item_discount: 'true',
+    invoice_prefix: 'INV-',
+    next_invoice_number: '1',
+    wa_bill_template: 'السلام علیکم {customer_name} صاحب،\n\nیہ {shop_name} سے آپ کا بل نمبر *{invoice_no}* ہے۔\n\nکل رقم: Rs. {net_amount}\nوصول شدہ: Rs. {paid_amount}\nبقایا واجب الادا رقم: *Rs. {due_amount}*\n\nشکریہ!\n{shop_name}',
     loaded: false
 };
 
