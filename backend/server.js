@@ -1474,122 +1474,122 @@ app.post('/api/sales', authenticateToken, (req, res) => {
                                 db.run("ROLLBACK");
                                 return res.status(500).json({ error: err.message });
                             }
-                        const saleId = this.lastID;
+                            const saleId = this.lastID;
 
-                        const itemStmt = db.prepare(`
+                            const itemStmt = db.prepare(`
                             INSERT INTO sale_items (uuid, sale_id, variant_id, packaging_type_id, unit_name, quantity, price, discount, total, created_at)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         `);
 
-                        const movementStmt = db.prepare(`
+                            const movementStmt = db.prepare(`
                             INSERT INTO stock_movements (uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, reference_id, reference_type, user_id, device_id, created_at)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         `);
 
-                        items.forEach(item => {
-                            const itemUUID = generateUUID();
-                            itemStmt.run(itemUUID, saleId, item.variant_id, item.packaging_type_id, item.unit_name || '', item.quantity, item.price, item.discount || 0, item.total, saleNow);
+                            items.forEach(item => {
+                                const itemUUID = generateUUID();
+                                itemStmt.run(itemUUID, saleId, item.variant_id, item.packaging_type_id, item.unit_name || '', item.quantity, item.price, item.discount || 0, item.total, saleNow);
 
-                            // Deduct stock
-                            const factor = item.conversion_factor || 1;
-                            const equivalentQty = item.quantity * factor;
+                                // Deduct stock
+                                const factor = item.conversion_factor || 1;
+                                const equivalentQty = item.quantity * factor;
 
-                            db.run(`UPDATE product_variants SET current_stock = current_stock - ? WHERE id = ?`, [equivalentQty, item.variant_id]);
-                            db.run(`UPDATE inventory_stock SET quantity = quantity - ? WHERE variant_id = ?`, [equivalentQty, item.variant_id]);
+                                db.run(`UPDATE product_variants SET current_stock = current_stock - ? WHERE id = ?`, [equivalentQty, item.variant_id]);
+                                db.run(`UPDATE inventory_stock SET quantity = quantity - ? WHERE variant_id = ?`, [equivalentQty, item.variant_id]);
 
-                            movementStmt.run(generateUUID(), item.variant_id, item.packaging_type_id, 'SALE', item.quantity, equivalentQty, -equivalentQty, invoiceNo, 'SALE', req.user.id, device_id || 'DEVICE-CASHIER-01', saleNow);
-                        });
+                                movementStmt.run(generateUUID(), item.variant_id, item.packaging_type_id, 'SALE', item.quantity, equivalentQty, -equivalentQty, invoiceNo, 'SALE', req.user.id, device_id || 'DEVICE-CASHIER-01', saleNow);
+                            });
 
-                        itemStmt.finalize();
-                        movementStmt.finalize();
+                            itemStmt.finalize();
+                            movementStmt.finalize();
 
-                        // Customer Ledger Entries
-                        if (effectiveCustomerId) {
-                            const chargeUUID = generateUUID();
-                            db.run(
-                                `INSERT INTO customer_ledger (uuid, customer_id, sale_id, amount, type, description, payment_method, payment_date, created_at)
-                                 VALUES (?, ?, ?, ?, 'charge', ?, ?, ?, ?)`,
-                                [chargeUUID, effectiveCustomerId, saleId, net_amount, `Wholesale Invoice ${invoiceNo}`, payment_method || 'cash', saleDate, saleNow]
-                            );
-
-                            if (effectiveAmountPaid > 0) {
-                                const paymentUUID = generateUUID();
+                            // Customer Ledger Entries
+                            if (effectiveCustomerId) {
+                                const chargeUUID = generateUUID();
                                 db.run(
                                     `INSERT INTO customer_ledger (uuid, customer_id, sale_id, amount, type, description, payment_method, payment_date, created_at)
+                                 VALUES (?, ?, ?, ?, 'charge', ?, ?, ?, ?)`,
+                                    [chargeUUID, effectiveCustomerId, saleId, net_amount, `Wholesale Invoice ${invoiceNo}`, payment_method || 'cash', saleDate, saleNow]
+                                );
+
+                                if (effectiveAmountPaid > 0) {
+                                    const paymentUUID = generateUUID();
+                                    db.run(
+                                        `INSERT INTO customer_ledger (uuid, customer_id, sale_id, amount, type, description, payment_method, payment_date, created_at)
                                      VALUES (?, ?, ?, ?, 'payment', ?, ?, ?, ?)`,
-                                    [paymentUUID, effectiveCustomerId, saleId, effectiveAmountPaid, `Payment for Invoice ${invoiceNo}`, payment_method || 'cash', saleDate, saleNow]
-                                );
+                                        [paymentUUID, effectiveCustomerId, saleId, effectiveAmountPaid, `Payment for Invoice ${invoiceNo}`, payment_method || 'cash', saleDate, saleNow]
+                                    );
 
-                                db.run(
-                                    `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
+                                    db.run(
+                                        `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
                                      VALUES (?, 'customer', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                                    [generateUUID(), effectiveCustomerId, effectiveAmountPaid, payment_method || 'cash', invoiceNo, req.user.id, device_id || 'DEVICE-CASHIER-01', `Payment for Invoice ${invoiceNo}`, saleDate, saleNow]
-                                );
-                            }
+                                        [generateUUID(), effectiveCustomerId, effectiveAmountPaid, payment_method || 'cash', invoiceNo, req.user.id, device_id || 'DEVICE-CASHIER-01', `Payment for Invoice ${invoiceNo}`, saleDate, saleNow]
+                                    );
+                                }
 
-                            db.run(`UPDATE customers SET balance = balance + ? WHERE id = ?`, [remainingBalance, effectiveCustomerId]);
-                        } else if (supplier_id) {
-                            // Supplier contra sale / debit entry
-                            const chargeUUID = generateUUID();
-                            db.run(
-                                `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, amount, type, description, payment_date, created_at)
+                                db.run(`UPDATE customers SET balance = balance + ? WHERE id = ?`, [remainingBalance, effectiveCustomerId]);
+                            } else if (supplier_id) {
+                                // Supplier contra sale / debit entry
+                                const chargeUUID = generateUUID();
+                                db.run(
+                                    `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, amount, type, description, payment_date, created_at)
                                  VALUES (?, ?, NULL, ?, 'sale_deduction', ?, ?, ?)`,
-                                [chargeUUID, supplier_id, net_amount, `Sale Invoice ${invoiceNo}`, saleDate, saleNow]
-                            );
+                                    [chargeUUID, supplier_id, net_amount, `Sale Invoice ${invoiceNo}`, saleDate, saleNow]
+                                );
 
-                            if (effectiveAmountPaid > 0) {
-                                db.run(
-                                    `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
+                                if (effectiveAmountPaid > 0) {
+                                    db.run(
+                                        `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
                                      VALUES (?, 'supplier', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                                    [generateUUID(), supplier_id, effectiveAmountPaid, payment_method || 'cash', invoiceNo, req.user.id, device_id || 'DEVICE-CASHIER-01', `Payment for Sale Invoice ${invoiceNo}`, saleDate, saleNow]
-                                );
-                            }
+                                        [generateUUID(), supplier_id, effectiveAmountPaid, payment_method || 'cash', invoiceNo, req.user.id, device_id || 'DEVICE-CASHIER-01', `Payment for Sale Invoice ${invoiceNo}`, saleDate, saleNow]
+                                    );
+                                }
 
-                            // Reduces our liability to the supplier
-                            db.run(`UPDATE suppliers SET balance = balance - ? WHERE id = ?`, [remainingBalance, supplier_id]);
-                        } else {
-                            // Walk-in Customer Cash Sale
-                            if (effectiveAmountPaid > 0) {
-                                db.run(
-                                    `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
+                                // Reduces our liability to the supplier
+                                db.run(`UPDATE suppliers SET balance = balance - ? WHERE id = ?`, [remainingBalance, supplier_id]);
+                            } else {
+                                // Walk-in Customer Cash Sale
+                                if (effectiveAmountPaid > 0) {
+                                    db.run(
+                                        `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
                                      VALUES (?, 'customer', 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                                    [generateUUID(), effectiveAmountPaid, payment_method || 'cash', invoiceNo, req.user.id, device_id || 'DEVICE-CASHIER-01', finalRemarks || `Walk-in Cash Payment for Invoice ${invoiceNo}`, saleDate, saleNow]
+                                        [generateUUID(), effectiveAmountPaid, payment_method || 'cash', invoiceNo, req.user.id, device_id || 'DEVICE-CASHIER-01', finalRemarks || `Walk-in Cash Payment for Invoice ${invoiceNo}`, saleDate, saleNow]
+                                    );
+                                }
+                            }
+
+                            // Cash Register update if Cash payment
+                            if ((payment_method || 'cash') === 'cash' && effectiveAmountPaid > 0) {
+                                db.run(
+                                    `UPDATE cash_registers SET cash_sales = cash_sales + ? WHERE user_id = ? AND status = 'open'`,
+                                    [effectiveAmountPaid, req.user.id]
                                 );
                             }
-                        }
 
-                        // Cash Register update if Cash payment
-                        if ((payment_method || 'cash') === 'cash' && effectiveAmountPaid > 0) {
-                            db.run(
-                                `UPDATE cash_registers SET cash_sales = cash_sales + ? WHERE user_id = ? AND status = 'open'`,
-                                [effectiveAmountPaid, req.user.id]
-                            );
-                        }
-
-                        db.run("COMMIT", (err) => {
-                            if (err) return res.status(500).json({ error: err.message });
-                            logAudit(req.user.id, req.user.username, 'CREATE_SALE', 'sales', saleId, `Created Invoice ${invoiceNo} Total: ${net_amount}`);
-                            syncEngine.enqueueSync('SALE', 'sales', saleId, {
-                                ...req.body,
-                                id: saleId,
-                                uuid: saleUUID,
-                                invoice_no: invoiceNo,
-                                customer_id: effectiveCustomerId,
-                                gross_amount: typeof gross_amount !== 'undefined' ? gross_amount : net_amount,
-                                discount: discount || 0,
-                                special_discount: special_discount || 0,
-                                additional_charges: additional_charges || 0,
-                                net_amount,
-                                amount_paid,
-                                remaining_balance: remainingBalance,
-                                payment_method: payment_method || 'cash',
-                                status: 'completed',
-                                created_at: getLocalNow()
+                            db.run("COMMIT", (err) => {
+                                if (err) return res.status(500).json({ error: err.message });
+                                logAudit(req.user.id, req.user.username, 'CREATE_SALE', 'sales', saleId, `Created Invoice ${invoiceNo} Total: ${net_amount}`);
+                                syncEngine.enqueueSync('SALE', 'sales', saleId, {
+                                    ...req.body,
+                                    id: saleId,
+                                    uuid: saleUUID,
+                                    invoice_no: invoiceNo,
+                                    customer_id: effectiveCustomerId,
+                                    gross_amount: typeof gross_amount !== 'undefined' ? gross_amount : net_amount,
+                                    discount: discount || 0,
+                                    special_discount: special_discount || 0,
+                                    additional_charges: additional_charges || 0,
+                                    net_amount,
+                                    amount_paid,
+                                    remaining_balance: remainingBalance,
+                                    payment_method: payment_method || 'cash',
+                                    status: 'completed',
+                                    created_at: getLocalNow()
+                                });
+                                res.json({ success: true, saleId, invoiceNo, net_amount, remainingBalance, customer_id: effectiveCustomerId });
                             });
-                            res.json({ success: true, saleId, invoiceNo, net_amount, remainingBalance, customer_id: effectiveCustomerId });
-                        });
-                    }
-                );
+                        }
+                    );
                 });
             }
         });
@@ -2070,7 +2070,7 @@ app.get(['/api/sales/returns', '/api/returns'], (req, res) => {
 });
 
 app.get('/api/sales/:id', (req, res) => {
-    const { id } = req.params;
+    const rawId = String(req.params.id || '').trim().replace(/^\*+|\*+$/g, '').trim();
     db.get(`
         SELECT 
             s.*, 
@@ -2085,62 +2085,62 @@ app.get('/api/sales/:id', (req, res) => {
         LEFT JOIN customers c ON s.customer_id = c.id
         LEFT JOIN suppliers sup ON s.supplier_id = sup.id
         LEFT JOIN users u ON s.user_id = u.id
-        WHERE s.id = ? OR s.uuid = ? OR s.invoice_no = ?
-    `, [id, id, id], (err, sale) => {
+        WHERE CAST(s.id AS TEXT) = ? OR s.uuid = ? OR UPPER(s.invoice_no) = UPPER(?)
+    `, [rawId, rawId, rawId], (err, sale) => {
         if (err) return res.status(500).json({ error: err.message });
         if (!sale) return res.status(404).json({ error: 'Invoice not found' });
 
         db.all(`
-            SELECT 
-                si.*, 
-                v.sku, 
-                COALESCE(v.variant_name, 'Standard') as variant_name, 
-                COALESCE(p.name, si.unit_name, 'Product') as product_name, 
-                COALESCE(u.symbol, u.name, 'pcs') as base_unit,
-                COALESCE(u.name, 'Piece') as unit_full_name,
-                CASE 
+        SELECT
+        si.*,
+            v.sku,
+            COALESCE(v.variant_name, 'Standard') as variant_name,
+            COALESCE(p.name, si.unit_name, 'Product') as product_name,
+            COALESCE(u.symbol, u.name, 'pcs') as base_unit,
+            COALESCE(u.name, 'Piece') as unit_full_name,
+            CASE 
                     WHEN COALESCE(pp.conversion_factor, 1) = 1 AND pt.name = 'Piece' AND LOWER(COALESCE(u.symbol, u.name, '')) != 'pcs' AND LOWER(COALESCE(u.symbol, u.name, '')) != 'piece'
                     THEN COALESCE(u.symbol, u.name, 'Unit')
                     ELSE COALESCE(pt.name, si.unit_name, 'Unit')
-                END as packaging_name,
-                COALESCE(pp.conversion_factor, 1) as conversion_factor,
-                COALESCE((
-                    SELECT SUM(sri.quantity)
+        END as packaging_name,
+            COALESCE(pp.conversion_factor, 1) as conversion_factor,
+            COALESCE((
+                SELECT SUM(sri.quantity)
                     FROM sale_return_items sri
                     JOIN sale_returns sr ON sri.sale_return_id = sr.id
                     WHERE sr.sale_id = si.sale_id
-                      AND (sr.status IS NULL OR sr.status != 'void')
+                      AND(sr.status IS NULL OR sr.status != 'void')
                       AND sri.variant_id = si.variant_id
                       AND sri.packaging_type_id = si.packaging_type_id
-                ), 0) as invoice_returned_qty,
-                COALESCE((
-                    SELECT SUM(si2.quantity)
+            ), 0) as invoice_returned_qty,
+        COALESCE((
+            SELECT SUM(si2.quantity)
                     FROM sale_items si2
                     JOIN sales s2 ON si2.sale_id = s2.id
                     WHERE s2.customer_id = ?
-                      AND ? IS NOT NULL
-                      AND (s2.status IS NULL OR s2.status != 'void')
+            AND ? IS NOT NULL
+                      AND(s2.status IS NULL OR s2.status != 'void')
                       AND si2.variant_id = si.variant_id
                       AND si2.packaging_type_id = si.packaging_type_id
-                ), si.quantity) as cust_total_bought,
-                COALESCE((
-                    SELECT SUM(sri2.quantity)
+        ), si.quantity) as cust_total_bought,
+    COALESCE((
+        SELECT SUM(sri2.quantity)
                     FROM sale_return_items sri2
                     JOIN sale_returns sr2 ON sri2.sale_return_id = sr2.id
                     WHERE sr2.customer_id = ?
-                      AND ? IS NOT NULL
-                      AND (sr2.status IS NULL OR sr2.status != 'void')
+        AND ? IS NOT NULL
+                      AND(sr2.status IS NULL OR sr2.status != 'void')
                       AND sri2.variant_id = si.variant_id
                       AND sri2.packaging_type_id = si.packaging_type_id
-                ), 0) as cust_total_returned
+    ), 0) as cust_total_returned
             FROM sale_items si
             LEFT JOIN product_variants v ON si.variant_id = v.id
             LEFT JOIN products p ON v.product_id = p.id
             LEFT JOIN units u ON v.base_unit_id = u.id
             LEFT JOIN packaging_types pt ON si.packaging_type_id = pt.id
-            LEFT JOIN product_packagings pp ON (pp.variant_id = v.id AND pp.packaging_type_id = si.packaging_type_id)
+            LEFT JOIN product_packagings pp ON(pp.variant_id = v.id AND pp.packaging_type_id = si.packaging_type_id)
             WHERE si.sale_id = ?
-        `, [sale.customer_id || null, sale.customer_id || null, sale.customer_id || null, sale.customer_id || null, sale.id], (err, items) => {
+    `, [sale.customer_id || null, sale.customer_id || null, sale.customer_id || null, sale.customer_id || null, sale.id], (err, items) => {
             if (err) return res.status(500).json({ error: err.message });
             const enrichedItems = (items || []).map(it => {
                 const invRem = Math.max(0, Number(it.quantity || 0) - Number(it.invoice_returned_qty || 0));
@@ -2209,7 +2209,7 @@ app.put('/api/sales/:id', authenticateToken, (req, res, next) => {
             const newPaymentStatus = newPaid >= newNet ? 'paid' : (newPaid > 0 ? 'partial' : 'unpaid');
             let newRemarks = remarks !== undefined ? remarks : oldSale.remarks;
             if (partyType === 'walkin' && walkinName) {
-                const formattedWalkin = `Walk-in: ${walkinName} ${walkinPhone ? '(' + walkinPhone + ')' : ''}`;
+                const formattedWalkin = `Walk -in: ${walkinName} ${walkinPhone ? '(' + walkinPhone + ')' : ''} `;
                 if (!newRemarks || newRemarks.includes('Walk-in:') || newRemarks === 'Walk-in Customer') {
                     newRemarks = formattedWalkin;
                 }
@@ -2238,13 +2238,13 @@ app.put('/api/sales/:id', authenticateToken, (req, res, next) => {
                 const newInitialPaid = Math.max(0, newPaid - laterRecoveries);
 
                 db.run(`
-                    UPDATE sales SET 
-                        customer_id = ?,
-                        gross_amount = ?, discount = ?, special_discount = ?, additional_charges = ?,
-                        net_amount = ?, amount_paid = ?, initial_amount_paid = ?, remaining_balance = ?, payment_status = ?,
-                        payment_method = ?, remarks = ?
-                    WHERE id = ?
-                `, [targetCustomerId, newGross, newDiscount, newSpecialDisc, newCharges, newNet, newPaid, newInitialPaid, newRemaining, newPaymentStatus, newPayMethod, newRemarks, actualSaleId], (upErr) => {
+                    UPDATE sales SET
+customer_id = ?,
+    gross_amount = ?, discount = ?, special_discount = ?, additional_charges = ?,
+    net_amount = ?, amount_paid = ?, initial_amount_paid = ?, remaining_balance = ?, payment_status = ?,
+    payment_method = ?, remarks = ?
+        WHERE id = ?
+            `, [targetCustomerId, newGross, newDiscount, newSpecialDisc, newCharges, newNet, newPaid, newInitialPaid, newRemaining, newPaymentStatus, newPayMethod, newRemarks, actualSaleId], (upErr) => {
                     if (upErr) {
                         db.run("ROLLBACK");
                         return res.status(500).json({ error: upErr.message });
@@ -2266,8 +2266,8 @@ app.put('/api/sales/:id', authenticateToken, (req, res, next) => {
                                 }
                             } else if (!pErr && newInitialPaid > 0) {
                                 db.run(
-                                    `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, payment_date, notes)
-                                     VALUES (?, 'customer', ?, ?, ?, ?, ?, DATE(?), ?)`,
+                                    `INSERT INTO payments(uuid, party_type, party_id, amount, payment_method, reference_no, user_id, payment_date, notes)
+VALUES(?, 'customer', ?, ?, ?, ?, ?, DATE(?), ?)`,
                                     [generateUUID(), targetCustomerId || 0, newInitialPaid, newPayMethod, oldSale.invoice_no, req.user?.id || 1, oldSale.created_at || new Date().toISOString(), newRemarks]
                                 );
                             }
@@ -2279,8 +2279,8 @@ app.put('/api/sales/:id', authenticateToken, (req, res, next) => {
                         if (balanceDelta !== 0) {
                             db.run("UPDATE customers SET balance = balance + ? WHERE id = ?", [balanceDelta, targetCustomerId]);
                             db.run(`
-                                INSERT INTO customer_ledger (uuid, customer_id, sale_id, amount, type, description, payment_method)
-                                VALUES (?, ?, ?, ?, 'adjustment', ?, ?)
+                                INSERT INTO customer_ledger(uuid, customer_id, sale_id, amount, type, description, payment_method)
+VALUES(?, ?, ?, ?, 'adjustment', ?, ?)
                             `, [generateUUID(), targetCustomerId, actualSaleId, Math.abs(balanceDelta), `Admin Edit Adjustment for ${oldSale.invoice_no}`, newPayMethod]);
                         }
                     } else {
@@ -2290,15 +2290,15 @@ app.put('/api/sales/:id', authenticateToken, (req, res, next) => {
                         if (targetCustomerId && newRemaining > 0) {
                             db.run("UPDATE customers SET balance = balance + ? WHERE id = ?", [newRemaining, targetCustomerId]);
                             db.run(`
-                                INSERT INTO customer_ledger (uuid, customer_id, sale_id, amount, type, description, payment_method)
-                                VALUES (?, ?, ?, ?, 'charge', ?, ?)
+                                INSERT INTO customer_ledger(uuid, customer_id, sale_id, amount, type, description, payment_method)
+VALUES(?, ?, ?, ?, 'charge', ?, ?)
                             `, [generateUUID(), targetCustomerId, actualSaleId, newRemaining, `Invoice ${oldSale.invoice_no} assigned to customer`, newPayMethod]);
                         }
                     }
 
                     db.run("COMMIT", (commitErr) => {
                         if (commitErr) return res.status(500).json({ error: commitErr.message });
-                        logAudit(req.user?.id || 1, req.user?.username || 'admin', 'EDIT_SALE', 'sales', actualSaleId, `Admin edited invoice ${oldSale.invoice_no}. Net: ${newNet}, Paid: ${newPaid}`);
+                        logAudit(req.user?.id || 1, req.user?.username || 'admin', 'EDIT_SALE', 'sales', actualSaleId, `Admin edited invoice ${oldSale.invoice_no}.Net: ${newNet}, Paid: ${newPaid} `);
                         res.json({ success: true, message: 'Sale updated successfully by Admin', saleId: actualSaleId, invoice_no: oldSale.invoice_no });
                     });
                 });
@@ -2308,9 +2308,9 @@ app.put('/api/sales/:id', authenticateToken, (req, res, next) => {
                 const oldItemsQuery = `
                     SELECT si.*, COALESCE(pp.conversion_factor, 1) as conversion_factor
                     FROM sale_items si
-                    LEFT JOIN product_packagings pp ON (pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id)
+                    LEFT JOIN product_packagings pp ON(pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id)
                     WHERE si.sale_id = ?
-                `;
+    `;
                 db.all(oldItemsQuery, [actualSaleId], (err, oldItems) => {
                     if (err) {
                         db.run("ROLLBACK");
@@ -2332,9 +2332,9 @@ app.put('/api/sales/:id', authenticateToken, (req, res, next) => {
                         }
 
                         const itemStmt = db.prepare(`
-                            INSERT INTO sale_items (uuid, sale_id, variant_id, packaging_type_id, unit_name, quantity, price, discount, total)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        `);
+                            INSERT INTO sale_items(uuid, sale_id, variant_id, packaging_type_id, unit_name, quantity, price, discount, total)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
 
                         items.forEach(it => {
                             const factor = parseFloat(it.conversion_factor || 1);
@@ -2384,9 +2384,10 @@ app.get('/api/customers', (req, res) => {
     let params = [];
 
     if (search && search.trim()) {
-        const q = `%${search.trim()}%`;
-        whereClauses.push('(name LIKE ? OR business_name LIKE ? OR phone LIKE ? OR mobile LIKE ? OR address LIKE ? OR cnic_ntn LIKE ?)');
-        params.push(q, q, q, q, q, q);
+        const cleanSearch = search.trim().replace(/^\*+|\*+$/g, '').trim();
+        const q = `%${cleanSearch}%`;
+        whereClauses.push('(name LIKE ? OR business_name LIKE ? OR phone LIKE ? OR mobile LIKE ? OR address LIKE ? OR cnic_ntn LIKE ? OR EXISTS (SELECT 1 FROM sales s WHERE s.customer_id = customers.id AND UPPER(s.invoice_no) LIKE UPPER(?)))');
+        params.push(q, q, q, q, q, q, q);
     }
 
     if (status === 'DUE') {
@@ -2397,7 +2398,7 @@ app.get('/api/customers', (req, res) => {
         whereClauses.push('balance < 0');
     }
 
-    const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
+    const whereSql = `WHERE ${whereClauses.join(' AND ')} `;
 
     // Safe sorting
     const allowedSortFields = ['name', 'balance', 'created_at', 'business_name', 'credit_limit'];
@@ -2405,7 +2406,7 @@ app.get('/api/customers', (req, res) => {
     const safeSortOrder = sortOrder.toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
 
     // 1. Get filtered count
-    const countSql = `SELECT COUNT(*) as total FROM customers ${whereSql}`;
+    const countSql = `SELECT COUNT(*) as total FROM customers ${whereSql} `;
 
     db.get(countSql, params, (err, countRow) => {
         if (err) return res.status(500).json({ error: err.message });
@@ -2413,7 +2414,7 @@ app.get('/api/customers', (req, res) => {
         const totalPages = Math.max(1, Math.ceil(total / limit));
 
         // 2. Fetch paginated records
-        const dataSql = `SELECT * FROM customers ${whereSql} ORDER BY ${safeSortBy} ${safeSortOrder} LIMIT ? OFFSET ?`;
+        const dataSql = `SELECT * FROM customers ${whereSql} ORDER BY ${safeSortBy} ${safeSortOrder} LIMIT ? OFFSET ? `;
         const dataParams = [...params, limit, offset];
 
         db.all(dataSql, dataParams, (err, rows) => {
@@ -2421,16 +2422,16 @@ app.get('/api/customers', (req, res) => {
 
             // 3. Overall summary KPIs across all non-deleted customers
             const summarySql = `
-                SELECT 
-                    COUNT(*) as totalCustomers,
-                    COALESCE(SUM(CASE WHEN balance > 0 THEN balance ELSE 0 END), 0) as totalReceivables,
-                    COALESCE(SUM(CASE WHEN balance < 0 THEN ABS(balance) ELSE 0 END), 0) as totalAdvances,
-                    COUNT(CASE WHEN balance > 0 THEN 1 END) as dueCustomersCount,
-                    COUNT(CASE WHEN balance <= 0 THEN 1 END) as clearCustomersCount,
-                    COALESCE(SUM(credit_limit), 0) as totalCreditLimit
+                SELECT
+COUNT(*) as totalCustomers,
+    COALESCE(SUM(CASE WHEN balance > 0 THEN balance ELSE 0 END), 0) as totalReceivables,
+    COALESCE(SUM(CASE WHEN balance < 0 THEN ABS(balance) ELSE 0 END), 0) as totalAdvances,
+    COUNT(CASE WHEN balance > 0 THEN 1 END) as dueCustomersCount,
+    COUNT(CASE WHEN balance <= 0 THEN 1 END) as clearCustomersCount,
+    COALESCE(SUM(credit_limit), 0) as totalCreditLimit
                 FROM customers 
                 WHERE is_deleted = 0
-            `;
+    `;
 
             db.get(summarySql, [], (err, summaryRow) => {
                 if (err) return res.status(500).json({ error: err.message });
@@ -2480,32 +2481,32 @@ app.get('/api/customers/history', (req, res) => {
 
     const now = new Date();
     const pad = n => String(n).padStart(2, '0');
-    const todayYMD = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const todayYMD = `${now.getFullYear()} -${pad(now.getMonth() + 1)} -${pad(now.getDate())} `;
 
     const dateBounds = getSalesDateBoundaries(dateFilter, startDate, endDate);
 
     const baseCte = `
-        WITH customer_activity AS (
-            SELECT 
+        WITH customer_activity AS(
+        SELECT 
                 'bill' AS type,
-                'bill-' || s.id AS id,
-                s.id AS raw_id,
-                s.created_at AS date,
-                s.invoice_no AS ref_no,
-                s.customer_id AS customer_id,
-                COALESCE(c.name, 'Wholesale Client') AS party_name,
-                COALESCE(c.business_name, '') AS party_business,
-                COALESCE(c.phone, c.mobile, '') AS party_phone,
-                COALESCE(s.payment_method, 'credit') AS payment_method,
-                CAST(COALESCE(s.net_amount, 0) AS REAL) AS net_amount,
-                CAST(COALESCE(s.amount_paid, 0) AS REAL) AS amount_paid,
-                CAST(COALESCE(s.remaining_balance, 0) AS REAL) AS remaining_balance,
-                COALESCE(s.remarks, '') AS notes,
-                s.gross_amount,
-                s.discount,
-                s.special_discount,
-                s.status,
-                s.payment_status
+        'bill-' || s.id AS id,
+        s.id AS raw_id,
+        s.created_at AS date,
+        s.invoice_no AS ref_no,
+        s.customer_id AS customer_id,
+        COALESCE(c.name, 'Wholesale Client') AS party_name,
+        COALESCE(c.business_name, '') AS party_business,
+        COALESCE(c.phone, c.mobile, '') AS party_phone,
+        COALESCE(s.payment_method, 'credit') AS payment_method,
+        CAST(COALESCE(s.net_amount, 0) AS REAL) AS net_amount,
+        CAST(COALESCE(s.amount_paid, 0) AS REAL) AS amount_paid,
+        CAST(COALESCE(s.remaining_balance, 0) AS REAL) AS remaining_balance,
+        COALESCE(s.remarks, '') AS notes,
+        s.gross_amount,
+        s.discount,
+        s.special_discount,
+        s.status,
+        s.payment_status
             FROM sales s
             LEFT JOIN customers c ON s.customer_id = c.id
             WHERE s.customer_id IS NOT NULL
@@ -2514,28 +2515,28 @@ app.get('/api/customers/history', (req, res) => {
 
             SELECT 
                 'payment' AS type,
-                'pay-' || p.id AS id,
-                p.id AS raw_id,
-                COALESCE(NULLIF(p.payment_date, ''), p.created_at) AS date,
-                COALESCE(p.reference_no, 'RCP-' || substr('00000' || p.id, -5)) AS ref_no,
-                p.party_id AS customer_id,
-                COALESCE(c.name, 'Wholesale Client') AS party_name,
-                COALESCE(c.business_name, '') AS party_business,
-                COALESCE(c.phone, c.mobile, '') AS party_phone,
-                COALESCE(p.payment_method, 'cash') AS payment_method,
-                0.0 AS net_amount,
-                CAST(COALESCE(p.amount, 0) AS REAL) AS amount_paid,
-                0.0 AS remaining_balance,
-                COALESCE(p.notes, 'Customer ledger payment received') AS notes,
-                0.0 AS gross_amount,
-                0.0 AS discount,
-                0.0 AS special_discount,
-                'completed' AS status,
-                'paid' AS payment_status
+        'pay-' || p.id AS id,
+        p.id AS raw_id,
+        COALESCE(NULLIF(p.payment_date, ''), p.created_at) AS date,
+        COALESCE(p.reference_no, 'RCP-' || substr('00000' || p.id, -5)) AS ref_no,
+        p.party_id AS customer_id,
+        COALESCE(c.name, 'Wholesale Client') AS party_name,
+        COALESCE(c.business_name, '') AS party_business,
+        COALESCE(c.phone, c.mobile, '') AS party_phone,
+        COALESCE(p.payment_method, 'cash') AS payment_method,
+        0.0 AS net_amount,
+        CAST(COALESCE(p.amount, 0) AS REAL) AS amount_paid,
+        0.0 AS remaining_balance,
+        COALESCE(p.notes, 'Customer ledger payment received') AS notes,
+        0.0 AS gross_amount,
+        0.0 AS discount,
+        0.0 AS special_discount,
+        'completed' AS status,
+        'paid' AS payment_status
             FROM payments p
             LEFT JOIN customers c ON p.party_id = c.id
             WHERE p.party_type = 'customer'
-        )
+    )
     `;
 
     let whereClauses = [];
@@ -2561,7 +2562,7 @@ app.get('/api/customers/history', (req, res) => {
     if (search && search.trim()) {
         const q = `%${search.trim().toLowerCase()}%`;
         whereClauses.push(`(
-            LOWER(party_name) LIKE ? OR
+        LOWER(party_name) LIKE ? OR
             LOWER(party_business) LIKE ? OR
             LOWER(party_phone) LIKE ? OR
             LOWER(ref_no) LIKE ? OR
@@ -2570,21 +2571,21 @@ app.get('/api/customers/history', (req, res) => {
         params.push(q, q, q, q, q);
     }
 
-    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')} ` : '';
 
     // 1. Get filtered summary metrics
     const summarySql = `
         ${baseCte}
-        SELECT 
-            COUNT(*) as total_count,
-            COALESCE(SUM(CASE WHEN type = 'bill' THEN net_amount ELSE 0 END), 0) as period_total_billed,
-            COALESCE(SUM(amount_paid), 0) as period_paid_amount,
-            COALESCE(SUM(CASE WHEN type = 'bill' THEN remaining_balance ELSE 0 END), 0) as period_new_pending_dues,
-            COALESCE(SUM(CASE WHEN type = 'bill' THEN 1 ELSE 0 END), 0) as period_bills_count,
-            COALESCE(SUM(CASE WHEN type = 'payment' THEN 1 ELSE 0 END), 0) as period_payments_count
+SELECT
+COUNT(*) as total_count,
+    COALESCE(SUM(CASE WHEN type = 'bill' THEN net_amount ELSE 0 END), 0) as period_total_billed,
+    COALESCE(SUM(amount_paid), 0) as period_paid_amount,
+    COALESCE(SUM(CASE WHEN type = 'bill' THEN remaining_balance ELSE 0 END), 0) as period_new_pending_dues,
+    COALESCE(SUM(CASE WHEN type = 'bill' THEN 1 ELSE 0 END), 0) as period_bills_count,
+    COALESCE(SUM(CASE WHEN type = 'payment' THEN 1 ELSE 0 END), 0) as period_payments_count
         FROM customer_activity
         ${whereSql}
-    `;
+`;
 
     db.get(summarySql, params, (err, summaryRow) => {
         if (err) return res.status(500).json({ error: err.message });
@@ -2595,11 +2596,11 @@ app.get('/api/customers/history', (req, res) => {
         // 2. Fetch paginated records
         const dataSql = `
             ${baseCte}
-            SELECT * FROM customer_activity
+SELECT * FROM customer_activity
             ${whereSql}
             ORDER BY date DESC, raw_id DESC
-            LIMIT ? OFFSET ?
-        `;
+LIMIT ? OFFSET ?
+    `;
         const dataParams = [...params, limit, offset];
 
         db.all(dataSql, dataParams, (err, rows) => {
@@ -2610,7 +2611,7 @@ app.get('/api/customers/history', (req, res) => {
                 ${baseCte}
                 SELECT COUNT(*) as today_count FROM customer_activity
                 WHERE substr(date, 1, 10) = ?
-            `;
+    `;
             db.get(todayCountSql, [todayYMD], (err, todayRow) => {
                 const todayCount = todayRow ? todayRow.today_count : 0;
 
@@ -2632,7 +2633,7 @@ app.get('/api/customers/history', (req, res) => {
                         net_amount: r.net_amount,
                         amount_paid: r.amount_paid,
                         remaining_balance: r.remaining_balance,
-                        notes: r.notes || (r.type === 'bill' ? (r.remaining_balance > 0 ? `Unpaid Due: Rs. ${Math.round(r.remaining_balance).toLocaleString()}` : 'Invoice Fully Cleared') : 'Customer ledger payment received'),
+                        notes: r.notes || (r.type === 'bill' ? (r.remaining_balance > 0 ? `Unpaid Due: Rs.${Math.round(r.remaining_balance).toLocaleString()} ` : 'Invoice Fully Cleared') : 'Customer ledger payment received'),
                         raw: {
                             ...r,
                             id: r.raw_id,
@@ -2681,8 +2682,8 @@ app.post('/api/customers', authenticateToken, (req, res) => {
     const opBal = parseFloat(opening_balance || 0);
 
     db.run(
-        `INSERT INTO customers (uuid, name, business_name, phone, mobile, address, cnic_ntn, credit_limit, opening_balance, balance)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO customers(uuid, name, business_name, phone, mobile, address, cnic_ntn, credit_limit, opening_balance, balance)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [uuid, name, business_name || '', finalPhone, finalMobile, address || '', cnic_ntn || '', credit_limit || 0, opBal, opBal],
         function (err) {
             if (err) return res.status(500).json({ error: err.message });
@@ -2690,8 +2691,8 @@ app.post('/api/customers', authenticateToken, (req, res) => {
 
             if (opBal !== 0) {
                 db.run(
-                    `INSERT INTO customer_ledger (uuid, customer_id, amount, type, description)
-                     VALUES (?, ?, ?, 'charge', 'Opening Balance')`,
+                    `INSERT INTO customer_ledger(uuid, customer_id, amount, type, description)
+VALUES(?, ?, ?, 'charge', 'Opening Balance')`,
                     [generateUUID(), customerId, Math.abs(opBal)]
                 );
             }
@@ -2741,8 +2742,8 @@ app.get('/api/customers/:id/ledger', (req, res) => {
                     LEFT JOIN sales s ON sr.sale_id = s.id
                     LEFT JOIN users u ON sr.user_id = u.id
                     WHERE sr.customer_id = ?
-                    ORDER BY sr.id DESC
-                `, [id], (err, returns) => {
+    ORDER BY sr.id DESC
+        `, [id], (err, returns) => {
                     res.json({ customer, ledger: ledgerWithRunning, sales: sales || [], returns: returns || [] });
                 });
             });
@@ -2754,30 +2755,30 @@ app.get('/api/customers/:id/ledger', (req, res) => {
 app.get('/api/customers/:id/returnable-items', (req, res) => {
     const customerId = req.params.id;
     const sql = `
-        SELECT 
-            si.variant_id,
-            si.packaging_type_id,
-            p.name as product_name,
-            pv.variant_name,
-            pv.sku,
-            COALESCE(pt.name, si.unit_name, 'PCS') as packaging_name,
-            COALESCE(pp.conversion_factor, 1) as conversion_factor,
-            SUM(si.quantity) as total_bought,
-            COALESCE((
-                SELECT SUM(sri.quantity)
+SELECT
+si.variant_id,
+    si.packaging_type_id,
+    p.name as product_name,
+    pv.variant_name,
+    pv.sku,
+    COALESCE(pt.name, si.unit_name, 'PCS') as packaging_name,
+    COALESCE(pp.conversion_factor, 1) as conversion_factor,
+    SUM(si.quantity) as total_bought,
+    COALESCE((
+        SELECT SUM(sri.quantity)
                 FROM sale_return_items sri
                 JOIN sale_returns sr ON sri.sale_return_id = sr.id
                 WHERE sr.customer_id = ?
-                  AND (sr.status IS NULL OR sr.status != 'void')
+        AND(sr.status IS NULL OR sr.status != 'void')
                   AND sri.variant_id = si.variant_id
                   AND sri.packaging_type_id = si.packaging_type_id
-            ), 0) as already_returned,
-            (
-                SELECT CASE WHEN si2.quantity > 0 THEN ROUND(si2.total / si2.quantity, 2) ELSE si2.price END
+    ), 0) as already_returned,
+        (
+            SELECT CASE WHEN si2.quantity > 0 THEN ROUND(si2.total / si2.quantity, 2) ELSE si2.price END
                 FROM sale_items si2
                 JOIN sales s2 ON si2.sale_id = s2.id
                 WHERE s2.customer_id = ?
-                  AND (s2.status IS NULL OR s2.status != 'void')
+    AND(s2.status IS NULL OR s2.status != 'void')
                   AND si2.variant_id = si.variant_id
                   AND si2.packaging_type_id = si.packaging_type_id
                 ORDER BY s2.created_at DESC, si2.id DESC
@@ -2788,10 +2789,10 @@ app.get('/api/customers/:id/returnable-items', (req, res) => {
         JOIN product_variants pv ON si.variant_id = pv.id
         JOIN products p ON pv.product_id = p.id
         LEFT JOIN packaging_types pt ON si.packaging_type_id = pt.id
-        LEFT JOIN product_packagings pp ON (pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id)
-        WHERE s.customer_id = ? AND (s.status IS NULL OR s.status != 'void')
+        LEFT JOIN product_packagings pp ON(pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id)
+        WHERE s.customer_id = ? AND(s.status IS NULL OR s.status != 'void')
         GROUP BY si.variant_id, si.packaging_type_id
-        HAVING (total_bought - already_returned) > 0.0001
+HAVING(total_bought - already_returned) > 0.0001
         ORDER BY p.name ASC
     `;
     db.all(sql, [customerId, customerId, customerId], (err, rows) => {
@@ -2845,9 +2846,9 @@ app.get('/api/customers/:id/statement-pdf', (req, res) => {
                 const safeName = (customer.name || 'Customer').replace(/[^a-zA-Z0-9_-]/g, '_');
                 const now = new Date();
                 const pad = (n) => String(n).padStart(2, '0');
-                const timestamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+                const timestamp = `${now.getFullYear()} -${pad(now.getMonth() + 1)} -${pad(now.getDate())}_${pad(now.getHours())} -${pad(now.getMinutes())} -${pad(now.getSeconds())} `;
                 res.setHeader('Content-Type', 'application/pdf');
-                res.setHeader('Content-Disposition', `attachment; filename="${safeName}_Statement_${timestamp}.pdf"`);
+                res.setHeader('Content-Disposition', `attachment; filename = "${safeName}_Statement_${timestamp}.pdf"`);
                 res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
                 res.setHeader('Pragma', 'no-cache');
                 res.setHeader('Expires', '0');
@@ -2875,11 +2876,11 @@ app.put('/api/customers/:id', authenticateToken, (req, res) => {
         const delta = newOpening - oldOpening;
 
         db.run(
-            `UPDATE customers SET 
-                name = ?, business_name = ?, phone = ?, mobile = ?, 
-                address = ?, cnic_ntn = ?, credit_limit = ?, 
-                opening_balance = ?, balance = balance + ? 
-             WHERE id = ?`,
+            `UPDATE customers SET
+name = ?, business_name = ?, phone = ?, mobile = ?,
+    address = ?, cnic_ntn = ?, credit_limit = ?,
+    opening_balance = ?, balance = balance + ?
+        WHERE id = ? `,
             [name, business_name || '', finalPhone, finalMobile, address || '', cnic_ntn || '', parseFloat(credit_limit) || 0, newOpening, delta, id],
             function (upErr) {
                 if (upErr) return res.status(500).json({ error: upErr.message });
@@ -2889,20 +2890,20 @@ app.put('/api/customers/:id', authenticateToken, (req, res) => {
                 if (delta !== 0) {
                     db.get(
                         `SELECT id FROM customer_ledger 
-                         WHERE customer_id = ? AND (description = 'Opening Balance' OR (sale_id IS NULL AND type = 'charge' AND description LIKE '%Opening%')) 
+                         WHERE customer_id = ? AND(description = 'Opening Balance' OR(sale_id IS NULL AND type = 'charge' AND description LIKE '%Opening%')) 
                          ORDER BY id ASC LIMIT 1`,
                         [id],
                         (ledgErr, existingLedgerRow) => {
                             if (existingLedgerRow) {
                                 if (newOpening !== 0) {
-                                    db.run(`UPDATE customer_ledger SET amount = ? WHERE id = ?`, [Math.abs(newOpening), existingLedgerRow.id]);
+                                    db.run(`UPDATE customer_ledger SET amount = ? WHERE id = ? `, [Math.abs(newOpening), existingLedgerRow.id]);
                                 } else {
-                                    db.run(`DELETE FROM customer_ledger WHERE id = ?`, [existingLedgerRow.id]);
+                                    db.run(`DELETE FROM customer_ledger WHERE id = ? `, [existingLedgerRow.id]);
                                 }
                             } else if (newOpening !== 0) {
                                 db.run(
-                                    `INSERT INTO customer_ledger (uuid, customer_id, amount, type, description)
-                                     VALUES (?, ?, ?, 'charge', 'Opening Balance')`,
+                                    `INSERT INTO customer_ledger(uuid, customer_id, amount, type, description)
+VALUES(?, ?, ?, 'charge', 'Opening Balance')`,
                                     [generateUUID(), id, Math.abs(newOpening)]
                                 );
                             }
@@ -2935,9 +2936,9 @@ app.delete('/api/customers/:id', authenticateToken, (req, res) => {
         if (err) return res.status(500).json({ error: err.message });
         if (!customer) return res.status(404).json({ error: 'Customer not found' });
 
-        db.run(`UPDATE customers SET is_deleted = 1 WHERE id = ?`, [id], function (err) {
+        db.run(`UPDATE customers SET is_deleted = 1 WHERE id = ? `, [id], function (err) {
             if (err) return res.status(500).json({ error: err.message });
-            logAudit(req.user.id, req.user.username, 'SOFT_DELETE_CUSTOMER', 'customers', id, `Soft deleted customer ${customer.name} (Balance was: Rs. ${customer.balance || 0})`);
+            logAudit(req.user.id, req.user.username, 'SOFT_DELETE_CUSTOMER', 'customers', id, `Soft deleted customer ${customer.name} (Balance was: Rs.${customer.balance || 0})`);
             res.json({ success: true, message: 'Customer soft-deleted successfully' });
         });
     });
@@ -2968,8 +2969,8 @@ app.post('/api/customers/:id/prices', authenticateToken, requireAdmin, (req, res
     }
 
     db.run(
-        `INSERT INTO customer_prices (uuid, customer_id, variant_id, packaging_type_id, special_price)
-         VALUES (?, ?, ?, ?, ?)`,
+        `INSERT INTO customer_prices(uuid, customer_id, variant_id, packaging_type_id, special_price)
+VALUES(?, ?, ?, ?, ?)`,
         [generateUUID(), id, variant_id, packaging_type_id, special_price],
         function (err) {
             if (err) return res.status(500).json({ error: err.message });
@@ -2984,26 +2985,26 @@ app.get('/api/suppliers', (req, res) => {
 
     if (!isPaginated) {
         const query = `
-            SELECT 
-                s.*,
-                COALESCE(p_stats.total_purchases, 0) as total_purchases,
-                COALESCE(p_stats.total_purchase_amount, 0) as total_purchase_amount,
-                COALESCE(pay_stats.total_paid, 0) as total_paid
+SELECT
+s.*,
+    COALESCE(p_stats.total_purchases, 0) as total_purchases,
+    COALESCE(p_stats.total_purchase_amount, 0) as total_purchase_amount,
+    COALESCE(pay_stats.total_paid, 0) as total_paid
             FROM suppliers s
-            LEFT JOIN (
-                SELECT supplier_id, COUNT(id) as total_purchases, SUM(net_amount) as total_purchase_amount
+            LEFT JOIN(
+        SELECT supplier_id, COUNT(id) as total_purchases, SUM(net_amount) as total_purchase_amount
                 FROM purchases
                 GROUP BY supplier_id
-            ) p_stats ON s.id = p_stats.supplier_id
-            LEFT JOIN (
-                SELECT party_id as supplier_id, SUM(amount) as total_paid
+    ) p_stats ON s.id = p_stats.supplier_id
+            LEFT JOIN(
+        SELECT party_id as supplier_id, SUM(amount) as total_paid
                 FROM payments
                 WHERE party_type = 'supplier'
                 GROUP BY party_id
-            ) pay_stats ON s.id = pay_stats.supplier_id
+    ) pay_stats ON s.id = pay_stats.supplier_id
             WHERE s.is_deleted = 0
             ORDER BY s.name ASC
-        `;
+    `;
         db.all(query, [], (err, rows) => {
             if (err) return res.status(500).json({ error: err.message });
             res.json(rows);
@@ -3033,15 +3034,15 @@ app.get('/api/suppliers', (req, res) => {
         whereClauses.push('ABS(s.balance) <= 0.01');
     }
 
-    const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
+    const whereSql = `WHERE ${whereClauses.join(' AND ')} `;
 
     // Safe sorting
     const allowedSortFields = ['name', 'company_name', 'balance', 'created_at'];
-    const safeSortBy = allowedSortFields.includes(sortBy) ? `s.${sortBy}` : 's.name';
+    const safeSortBy = allowedSortFields.includes(sortBy) ? `s.${sortBy} ` : 's.name';
     const safeSortOrder = sortOrder.toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
 
     // 1. Get filtered count
-    const countSql = `SELECT COUNT(*) as total FROM suppliers s ${whereSql}`;
+    const countSql = `SELECT COUNT(*) as total FROM suppliers s ${whereSql} `;
 
     db.get(countSql, params, (err, countRow) => {
         if (err) return res.status(500).json({ error: err.message });
@@ -3050,27 +3051,27 @@ app.get('/api/suppliers', (req, res) => {
 
         // 2. Fetch paginated records with stats
         const dataSql = `
-            SELECT 
-                s.*,
-                COALESCE(p_stats.total_purchases, 0) as total_purchases,
-                COALESCE(p_stats.total_purchase_amount, 0) as total_purchase_amount,
-                COALESCE(pay_stats.total_paid, 0) as total_paid
+SELECT
+s.*,
+    COALESCE(p_stats.total_purchases, 0) as total_purchases,
+    COALESCE(p_stats.total_purchase_amount, 0) as total_purchase_amount,
+    COALESCE(pay_stats.total_paid, 0) as total_paid
             FROM suppliers s
-            LEFT JOIN (
-                SELECT supplier_id, COUNT(id) as total_purchases, SUM(net_amount) as total_purchase_amount
+            LEFT JOIN(
+        SELECT supplier_id, COUNT(id) as total_purchases, SUM(net_amount) as total_purchase_amount
                 FROM purchases
                 GROUP BY supplier_id
-            ) p_stats ON s.id = p_stats.supplier_id
-            LEFT JOIN (
-                SELECT party_id as supplier_id, SUM(amount) as total_paid
+    ) p_stats ON s.id = p_stats.supplier_id
+            LEFT JOIN(
+        SELECT party_id as supplier_id, SUM(amount) as total_paid
                 FROM payments
                 WHERE party_type = 'supplier'
                 GROUP BY party_id
-            ) pay_stats ON s.id = pay_stats.supplier_id
+    ) pay_stats ON s.id = pay_stats.supplier_id
             ${whereSql}
             ORDER BY ${safeSortBy} ${safeSortOrder}
-            LIMIT ? OFFSET ?
-        `;
+LIMIT ? OFFSET ?
+    `;
         const dataParams = [...params, limit, offset];
 
         db.all(dataSql, dataParams, (err, rows) => {
@@ -3078,17 +3079,17 @@ app.get('/api/suppliers', (req, res) => {
 
             // 3. Overall summary KPIs across all non-deleted suppliers
             const summarySql = `
-                SELECT 
-                    COUNT(*) as total_suppliers,
-                    COALESCE(SUM(CASE WHEN balance > 0.01 THEN balance ELSE 0 END), 0) as total_payables,
-                    COUNT(CASE WHEN balance > 0.01 THEN 1 END) as pending_suppliers_count,
-                    COUNT(CASE WHEN ABS(balance) <= 0.01 THEN 1 END) as cleared_suppliers_count,
-                    (SELECT COALESCE(SUM(net_amount), 0) FROM purchases) as total_stock_added,
-                    (SELECT COUNT(id) FROM purchases) as total_purchases_count,
-                    (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE party_type = 'supplier') as total_paid
+                SELECT
+COUNT(*) as total_suppliers,
+    COALESCE(SUM(CASE WHEN balance > 0.01 THEN balance ELSE 0 END), 0) as total_payables,
+    COUNT(CASE WHEN balance > 0.01 THEN 1 END) as pending_suppliers_count,
+    COUNT(CASE WHEN ABS(balance) <= 0.01 THEN 1 END) as cleared_suppliers_count,
+    (SELECT COALESCE(SUM(net_amount), 0) FROM purchases) as total_stock_added,
+        (SELECT COUNT(id) FROM purchases) as total_purchases_count,
+            (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE party_type = 'supplier') as total_paid
                 FROM suppliers 
                 WHERE is_deleted = 0
-            `;
+    `;
 
             db.get(summarySql, [], (err, summaryRow) => {
                 if (err) return res.status(500).json({ error: err.message });
@@ -3118,12 +3119,12 @@ app.get('/api/suppliers', (req, res) => {
 
 app.get('/api/suppliers/kpis', (req, res) => {
     const kpiQuery = `
-        SELECT 
-            (SELECT COALESCE(SUM(net_amount), 0) FROM purchases) as total_stock_added,
-            (SELECT COUNT(id) FROM purchases) as total_purchases_count,
-            (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE party_type = 'supplier') as total_paid,
+SELECT
+    (SELECT COALESCE(SUM(net_amount), 0) FROM purchases) as total_stock_added,
+    (SELECT COUNT(id) FROM purchases) as total_purchases_count,
+        (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE party_type = 'supplier') as total_paid,
             (SELECT COALESCE(SUM(balance), 0) FROM suppliers WHERE is_deleted = 0) as total_pending,
-            (SELECT COUNT(id) FROM suppliers WHERE is_deleted = 0) as supplier_count
+                (SELECT COUNT(id) FROM suppliers WHERE is_deleted = 0) as supplier_count
     `;
     db.get(kpiQuery, [], (err, row) => {
         if (err) return res.status(500).json({ error: err.message });
@@ -3139,8 +3140,8 @@ app.post('/api/suppliers', authenticateToken, (req, res) => {
     const opBal = parseFloat(opening_balance || 0);
 
     db.run(
-        `INSERT INTO suppliers (uuid, name, company_name, phone, address, opening_balance, balance)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO suppliers(uuid, name, company_name, phone, address, opening_balance, balance)
+VALUES(?, ?, ?, ?, ?, ?, ?)`,
         [uuid, name, company_name || '', phone || '', address || '', opBal, opBal],
         function (err) {
             if (err) return res.status(500).json({ error: err.message });
@@ -3148,8 +3149,8 @@ app.post('/api/suppliers', authenticateToken, (req, res) => {
 
             if (opBal !== 0) {
                 db.run(
-                    `INSERT INTO supplier_ledger (uuid, supplier_id, amount, type, description)
-                     VALUES (?, ?, ?, 'purchase', 'Opening Balance')`,
+                    `INSERT INTO supplier_ledger(uuid, supplier_id, amount, type, description)
+VALUES(?, ?, ?, 'purchase', 'Opening Balance')`,
                     [generateUUID(), supplierId, Math.abs(opBal)]
                 );
             }
@@ -3184,10 +3185,10 @@ app.put('/api/suppliers/:id', authenticateToken, (req, res) => {
         const delta = newOpening - oldOpening;
 
         db.run(
-            `UPDATE suppliers SET 
-                name = ?, company_name = ?, phone = ?, address = ?, 
-                opening_balance = ?, balance = balance + ? 
-             WHERE id = ?`,
+            `UPDATE suppliers SET
+name = ?, company_name = ?, phone = ?, address = ?,
+    opening_balance = ?, balance = balance + ?
+        WHERE id = ? `,
             [name, company_name || '', phone || '', address || '', newOpening, delta, id],
             function (upErr) {
                 if (upErr) return res.status(500).json({ error: upErr.message });
@@ -3197,20 +3198,20 @@ app.put('/api/suppliers/:id', authenticateToken, (req, res) => {
                 if (delta !== 0) {
                     db.get(
                         `SELECT id FROM supplier_ledger 
-                         WHERE supplier_id = ? AND (description = 'Opening Balance' OR (purchase_id IS NULL AND description LIKE '%Opening%')) 
+                         WHERE supplier_id = ? AND(description = 'Opening Balance' OR(purchase_id IS NULL AND description LIKE '%Opening%')) 
                          ORDER BY id ASC LIMIT 1`,
                         [id],
                         (ledgErr, existingRow) => {
                             if (existingRow) {
                                 if (newOpening !== 0) {
-                                    db.run(`UPDATE supplier_ledger SET amount = ? WHERE id = ?`, [Math.abs(newOpening), existingRow.id]);
+                                    db.run(`UPDATE supplier_ledger SET amount = ? WHERE id = ? `, [Math.abs(newOpening), existingRow.id]);
                                 } else {
-                                    db.run(`DELETE FROM supplier_ledger WHERE id = ?`, [existingRow.id]);
+                                    db.run(`DELETE FROM supplier_ledger WHERE id = ? `, [existingRow.id]);
                                 }
                             } else if (newOpening !== 0) {
                                 db.run(
-                                    `INSERT INTO supplier_ledger (uuid, supplier_id, amount, type, description)
-                                     VALUES (?, ?, ?, 'purchase', 'Opening Balance')`,
+                                    `INSERT INTO supplier_ledger(uuid, supplier_id, amount, type, description)
+VALUES(?, ?, ?, 'purchase', 'Opening Balance')`,
                                     [generateUUID(), id, Math.abs(newOpening)]
                                 );
                             }
@@ -3242,13 +3243,13 @@ app.delete('/api/suppliers/:id', authenticateToken, (req, res) => {
 
         if (Math.abs(supplier.balance) > 0.01) {
             return res.status(400).json({
-                error: `Cannot delete supplier "${supplier.name}" with pending balance of Rs. ${supplier.balance.toLocaleString()}. Outstanding balance must be exactly Rs. 0 before deletion to protect ledger history.`
+                error: `Cannot delete supplier "${supplier.name}" with pending balance of Rs.${supplier.balance.toLocaleString()}. Outstanding balance must be exactly Rs. 0 before deletion to protect ledger history.`
             });
         }
 
-        db.run(`UPDATE suppliers SET is_deleted = 1 WHERE id = ?`, [id], function (err) {
+        db.run(`UPDATE suppliers SET is_deleted = 1 WHERE id = ? `, [id], function (err) {
             if (err) return res.status(500).json({ error: err.message });
-            logAudit(req.user.id, req.user.username, 'SOFT_DELETE_SUPPLIER', 'suppliers', id, `Soft deleted supplier ${supplier.name}`);
+            logAudit(req.user.id, req.user.username, 'SOFT_DELETE_SUPPLIER', 'suppliers', id, `Soft deleted supplier ${supplier.name} `);
             res.json({ success: true, message: 'Supplier deleted successfully (soft-deleted)' });
         });
     });
@@ -3275,9 +3276,9 @@ app.get('/api/suppliers/:id/ledger', (req, res) => {
                 FROM purchases p
                 LEFT JOIN purchase_items pi ON p.id = pi.purchase_id
                 WHERE p.supplier_id = ?
-                GROUP BY p.id
+    GROUP BY p.id
                 ORDER BY p.created_at DESC
-            `, [id], (err, purchases) => {
+    `, [id], (err, purchases) => {
                 res.json({ supplier, ledger: ledgerWithRunning, purchases: purchases || [] });
             });
         });
@@ -3302,7 +3303,7 @@ app.get('/api/purchases/:id', (req, res) => {
             JOIN products p ON v.product_id = p.id
             JOIN packaging_types pt ON pi.packaging_type_id = pt.id
             WHERE pi.purchase_id = ?
-        `, [purchase.id], (err, items) => {
+    `, [purchase.id], (err, items) => {
             if (err) return res.status(500).json({ error: err.message });
             res.json({ ...purchase, items });
         });
@@ -3320,15 +3321,15 @@ app.get('/api/suppliers/:id/details', (req, res) => {
             FROM purchases p
             LEFT JOIN purchase_items pi ON p.id = pi.purchase_id
             WHERE p.supplier_id = ?
-            GROUP BY p.id
+    GROUP BY p.id
             ORDER BY p.created_at DESC
-        `, [id], (err, purchases) => {
+    `, [id], (err, purchases) => {
             if (err) return res.status(500).json({ error: err.message });
 
             db.all(`
-                SELECT * FROM payments 
-                WHERE party_type = 'supplier' AND party_id = ? 
-                ORDER BY created_at DESC
+SELECT * FROM payments 
+                WHERE party_type = 'supplier' AND party_id = ?
+    ORDER BY created_at DESC
             `, [id], (err, payments) => {
                 if (err) return res.status(500).json({ error: err.message });
 
@@ -3373,11 +3374,11 @@ app.post('/api/suppliers/:id/pay-fifo', authenticateToken, (req, res) => {
 
                 const updatePurchaseStmt = db.prepare(`
                     UPDATE purchases 
-                    SET amount_paid = amount_paid + ?, 
-                        remaining_balance = remaining_balance - ?,
-                        status = CASE WHEN remaining_balance - ? <= 0 THEN 'completed' ELSE 'partial' END
+                    SET amount_paid = amount_paid + ?,
+    remaining_balance = remaining_balance - ?,
+    status = CASE WHEN remaining_balance - ? <= 0 THEN 'completed' ELSE 'partial' END
                     WHERE id = ?
-                `);
+    `);
 
                 for (const bill of unpaidPurchases) {
                     if (remainingPayment <= 0) break;
@@ -3401,8 +3402,8 @@ app.post('/api/suppliers/:id/pay-fifo', authenticateToken, (req, res) => {
                 const nowTime = getLocalNow();
                 const nowDate = payment_date || getLocalDate();
                 db.run(
-                    `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, payment_date, notes, created_at)
-                     VALUES (?, 'supplier', ?, ?, ?, ?, ?, 'DEVICE-CASHIER-01', ?, ?, ?)`,
+                    `INSERT INTO payments(uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, payment_date, notes, created_at)
+VALUES(?, 'supplier', ?, ?, ?, ?, ?, 'DEVICE-CASHIER-01', ?, ?, ?)`,
                     [
                         paymentUUID, supplier_id, payAmount, payment_method || 'cash',
                         reference_no || '', req.user.id, nowDate,
@@ -3418,11 +3419,11 @@ app.post('/api/suppliers/:id/pay-fifo', authenticateToken, (req, res) => {
 
                         // 3. Insert Supplier Ledger record
                         db.run(
-                            `INSERT INTO supplier_ledger (uuid, supplier_id, payment_id, amount, type, description, payment_date, created_at)
-                             VALUES (?, ?, ?, ?, 'payment', ?, ?, ?)`,
+                            `INSERT INTO supplier_ledger(uuid, supplier_id, payment_id, amount, type, description, payment_date, created_at)
+VALUES(?, ?, ?, ?, 'payment', ?, ?, ?)`,
                             [
                                 generateUUID(), supplier_id, paymentId, payAmount,
-                                notes || `Manual FIFO Payment (${payment_method || 'cash'})${reference_no ? ' Ref: ' + reference_no : ''}`,
+                                notes || `Manual FIFO Payment(${payment_method || 'cash'})${reference_no ? ' Ref: ' + reference_no : ''} `,
                                 nowDate,
                                 nowTime
                             ],
@@ -3433,7 +3434,7 @@ app.post('/api/suppliers/:id/pay-fifo', authenticateToken, (req, res) => {
                                 }
 
                                 // 4. Update Supplier Balance
-                                db.run(`UPDATE suppliers SET balance = balance - ? WHERE id = ?`, [payAmount, supplier_id], function (err) {
+                                db.run(`UPDATE suppliers SET balance = balance - ? WHERE id = ? `, [payAmount, supplier_id], function (err) {
                                     if (err) {
                                         db.run("ROLLBACK");
                                         return res.status(500).json({ error: err.message });
@@ -3446,7 +3447,7 @@ app.post('/api/suppliers/:id/pay-fifo', authenticateToken, (req, res) => {
 
                                     db.run("COMMIT", (err) => {
                                         if (err) return res.status(500).json({ error: err.message });
-                                        logAudit(req.user.id, req.user.username, 'FIFO_SUPPLIER_PAYMENT', 'suppliers', supplier_id, `Paid Rs. ${payAmount} across ${settledBills.length} bills`);
+                                        logAudit(req.user.id, req.user.username, 'FIFO_SUPPLIER_PAYMENT', 'suppliers', supplier_id, `Paid Rs.${payAmount} across ${settledBills.length} bills`);
                                         res.json({
                                             success: true,
                                             paymentId,
@@ -3493,11 +3494,11 @@ app.post('/api/customers/:id/pay-fifo', authenticateToken, (req, res) => {
 
                 const updateSaleStmt = db.prepare(`
                     UPDATE sales 
-                    SET amount_paid = amount_paid + ?, 
-                        remaining_balance = remaining_balance - ?,
-                        payment_status = CASE WHEN remaining_balance - ? <= 0 THEN 'paid' ELSE 'partial' END
+                    SET amount_paid = amount_paid + ?,
+    remaining_balance = remaining_balance - ?,
+    payment_status = CASE WHEN remaining_balance - ? <= 0 THEN 'paid' ELSE 'partial' END
                     WHERE id = ?
-                `);
+    `);
 
                 for (const sale of unpaidSales) {
                     if (remainingPayment <= 0) break;
@@ -3522,8 +3523,8 @@ app.post('/api/customers/:id/pay-fifo', authenticateToken, (req, res) => {
                 const nowDate = payment_date || getLocalDate();
                 const finalRef = reference_no || (settledBills.length === 1 ? settledBills[0].invoice_no : (settledBills.length > 1 ? settledBills.map(b => b.invoice_no).join(', ') : ''));
                 db.run(
-                    `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, payment_date, notes, created_at)
-                     VALUES (?, 'customer', ?, ?, ?, ?, ?, 'DEVICE-CASHIER-01', ?, ?, ?)`,
+                    `INSERT INTO payments(uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, payment_date, notes, created_at)
+VALUES(?, 'customer', ?, ?, ?, ?, ?, 'DEVICE-CASHIER-01', ?, ?, ?)`,
                     [
                         paymentUUID, customer_id, payAmount, payment_method || 'cash',
                         finalRef, req.user.id, nowDate,
@@ -3539,11 +3540,11 @@ app.post('/api/customers/:id/pay-fifo', authenticateToken, (req, res) => {
 
                         // 3. Insert Customer Ledger record
                         db.run(
-                            `INSERT INTO customer_ledger (uuid, customer_id, payment_id, amount, type, description, payment_method, payment_date, created_at)
-                             VALUES (?, ?, ?, ?, 'payment', ?, ?, ?, ?)`,
+                            `INSERT INTO customer_ledger(uuid, customer_id, payment_id, amount, type, description, payment_method, payment_date, created_at)
+VALUES(?, ?, ?, ?, 'payment', ?, ?, ?, ?)`,
                             [
                                 generateUUID(), customer_id, paymentId, payAmount,
-                                notes || `Manual FIFO Payment (${payment_method || 'cash'})${reference_no ? ' Ref: ' + reference_no : ''}`,
+                                notes || `Manual FIFO Payment(${payment_method || 'cash'})${reference_no ? ' Ref: ' + reference_no : ''} `,
                                 payment_method || 'cash',
                                 nowDate,
                                 nowTime
@@ -3555,7 +3556,7 @@ app.post('/api/customers/:id/pay-fifo', authenticateToken, (req, res) => {
                                 }
 
                                 // 4. Update Customer Balance
-                                db.run(`UPDATE customers SET balance = balance - ? WHERE id = ?`, [payAmount, customer_id], function (err) {
+                                db.run(`UPDATE customers SET balance = balance - ? WHERE id = ? `, [payAmount, customer_id], function (err) {
                                     if (err) {
                                         db.run("ROLLBACK");
                                         return res.status(500).json({ error: err.message });
@@ -3568,7 +3569,7 @@ app.post('/api/customers/:id/pay-fifo', authenticateToken, (req, res) => {
 
                                     db.run("COMMIT", (err) => {
                                         if (err) return res.status(500).json({ error: err.message });
-                                        logAudit(req.user.id, req.user.username, 'FIFO_CUSTOMER_PAYMENT', 'customers', customer_id, `Received Rs. ${payAmount} across ${settledBills.length} bills`);
+                                        logAudit(req.user.id, req.user.username, 'FIFO_CUSTOMER_PAYMENT', 'customers', customer_id, `Received Rs.${payAmount} across ${settledBills.length} bills`);
                                         res.json({
                                             success: true,
                                             paymentId,
@@ -3598,14 +3599,14 @@ app.post('/api/sales/:id/pay', authenticateToken, (req, res) => {
     }
 
     db.serialize(() => {
-        db.get(`SELECT * FROM sales WHERE id = ?`, [sale_id], (err, sale) => {
+        db.get(`SELECT * FROM sales WHERE id = ? `, [sale_id], (err, sale) => {
             if (err) return res.status(500).json({ error: err.message });
             if (!sale) return res.status(404).json({ error: 'Sale bill not found' });
 
             const currentRemaining = parseFloat(sale.remaining_balance) || 0;
             if (payAmount > currentRemaining + 0.01) {
                 return res.status(400).json({
-                    error: `Payment amount (Rs. ${payAmount.toLocaleString()}) exceeds remaining bill balance (Rs. ${currentRemaining.toLocaleString()})`
+                    error: `Payment amount(Rs.${payAmount.toLocaleString()}) exceeds remaining bill balance(Rs.${currentRemaining.toLocaleString()})`
                 });
             }
 
@@ -3617,7 +3618,7 @@ app.post('/api/sales/:id/pay', authenticateToken, (req, res) => {
 
             // 1. Update this specific sale
             db.run(
-                `UPDATE sales SET amount_paid = ?, remaining_balance = ?, payment_status = ? WHERE id = ?`,
+                `UPDATE sales SET amount_paid = ?, remaining_balance = ?, payment_status = ? WHERE id = ? `,
                 [newPaid, newRemaining, newPaymentStatus, sale_id],
                 function (err) {
                     if (err) {
@@ -3630,8 +3631,8 @@ app.post('/api/sales/:id/pay', authenticateToken, (req, res) => {
                     const nowTime = getLocalNow();
                     const nowDate = payment_date || getLocalDate();
                     db.run(
-                        `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, payment_date, notes, created_at)
-                         VALUES (?, 'customer', ?, ?, ?, ?, ?, 'DEVICE-CASHIER-01', ?, ?, ?)`,
+                        `INSERT INTO payments(uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, payment_date, notes, created_at)
+VALUES(?, 'customer', ?, ?, ?, ?, ?, 'DEVICE-CASHIER-01', ?, ?, ?)`,
                         [
                             paymentUUID, sale.customer_id, payAmount, payment_method || 'cash',
                             reference_no || sale.invoice_no, req.user.id, nowDate,
@@ -3648,11 +3649,11 @@ app.post('/api/sales/:id/pay', authenticateToken, (req, res) => {
                             // 3. Insert customer_ledger entry linked to sale_id
                             if (sale.customer_id) {
                                 db.run(
-                                    `INSERT INTO customer_ledger (uuid, customer_id, sale_id, payment_id, amount, type, description, payment_method, payment_date, created_at)
-                                     VALUES (?, ?, ?, ?, ?, 'payment', ?, ?, ?, ?)`,
+                                    `INSERT INTO customer_ledger(uuid, customer_id, sale_id, payment_id, amount, type, description, payment_method, payment_date, created_at)
+VALUES(?, ?, ?, ?, ?, 'payment', ?, ?, ?, ?)`,
                                     [
                                         generateUUID(), sale.customer_id, sale.id, paymentId, payAmount,
-                                        notes || `Payment for Bill ${sale.invoice_no} (${payment_method || 'cash'})`,
+                                        notes || `Payment for Bill ${sale.invoice_no}(${payment_method || 'cash'})`,
                                         payment_method || 'cash',
                                         nowDate,
                                         nowTime
@@ -3664,7 +3665,7 @@ app.post('/api/sales/:id/pay', authenticateToken, (req, res) => {
                                         }
 
                                         // 4. Update customer balance
-                                        db.run(`UPDATE customers SET balance = balance - ? WHERE id = ?`, [payAmount, sale.customer_id], function (err) {
+                                        db.run(`UPDATE customers SET balance = balance - ? WHERE id = ? `, [payAmount, sale.customer_id], function (err) {
                                             if (err) {
                                                 db.run("ROLLBACK");
                                                 return res.status(500).json({ error: err.message });
@@ -3677,7 +3678,7 @@ app.post('/api/sales/:id/pay', authenticateToken, (req, res) => {
 
                                             db.run("COMMIT", (err) => {
                                                 if (err) return res.status(500).json({ error: err.message });
-                                                logAudit(req.user.id, req.user.username, 'PAY_SALE_BILL', 'sales', sale_id, `Paid Rs. ${payAmount} for Invoice ${sale.invoice_no}`);
+                                                logAudit(req.user.id, req.user.username, 'PAY_SALE_BILL', 'sales', sale_id, `Paid Rs.${payAmount} for Invoice ${sale.invoice_no}`);
                                                 res.json({
                                                     success: true,
                                                     paymentId,
@@ -3745,10 +3746,10 @@ app.post('/api/purchases', authenticateToken, (req, res) => {
         const nowDate = invoice_date || getLocalDate();
 
         db.run(
-            `INSERT INTO purchases (
-                uuid, supplier_invoice_no, supplier_id, user_id, device_id, gross_amount, discount, 
-                additional_charges, net_amount, amount_paid, remaining_balance, status, payment_method, invoice_date, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?)`,
+            `INSERT INTO purchases(
+    uuid, supplier_invoice_no, supplier_id, user_id, device_id, gross_amount, discount,
+    additional_charges, net_amount, amount_paid, remaining_balance, status, payment_method, invoice_date, created_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?)`,
             [
                 purchaseUUID, supplier_invoice_no || '', supplier_id, req.user.id, 'DEVICE-CASHIER-01',
                 gross_amount || 0, discount || 0, additional_charges || 0, net_amount, amount_paid || 0,
@@ -3762,13 +3763,13 @@ app.post('/api/purchases', authenticateToken, (req, res) => {
                 const purchaseId = this.lastID;
 
                 const itemStmt = db.prepare(`
-                    INSERT INTO purchase_items (uuid, purchase_id, variant_id, packaging_type_id, quantity, purchase_price, total)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                `);
+                    INSERT INTO purchase_items(uuid, purchase_id, variant_id, packaging_type_id, quantity, purchase_price, total)
+VALUES(?, ?, ?, ?, ?, ?, ?)
+    `);
 
                 const movementStmt = db.prepare(`
-                    INSERT INTO stock_movements (uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, reference_id, reference_type, user_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO stock_movements(uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, reference_id, reference_type, user_id)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 `);
 
                 items.forEach(item => {
@@ -3778,11 +3779,11 @@ app.post('/api/purchases', authenticateToken, (req, res) => {
                     const factor = item.conversion_factor || 1;
                     const equivalentQty = item.quantity * factor;
 
-                    db.run(`UPDATE product_variants SET current_stock = current_stock + ? WHERE id = ?`, [equivalentQty, item.variant_id]);
-                    db.run(`UPDATE inventory_stock SET quantity = quantity + ? WHERE variant_id = ?`, [equivalentQty, item.variant_id]);
+                    db.run(`UPDATE product_variants SET current_stock = current_stock + ? WHERE id = ? `, [equivalentQty, item.variant_id]);
+                    db.run(`UPDATE inventory_stock SET quantity = quantity + ? WHERE variant_id = ? `, [equivalentQty, item.variant_id]);
 
                     if (item.purchase_price > 0 && item.packaging_type_id) {
-                        db.run(`UPDATE product_packagings SET purchase_price = ? WHERE variant_id = ? AND packaging_type_id = ?`, [item.purchase_price, item.variant_id, item.packaging_type_id]);
+                        db.run(`UPDATE product_packagings SET purchase_price = ? WHERE variant_id = ? AND packaging_type_id = ? `, [item.purchase_price, item.variant_id, item.packaging_type_id]);
                     }
 
                     movementStmt.run(generateUUID(), item.variant_id, item.packaging_type_id, 'PURCHASE', item.quantity, equivalentQty, equivalentQty, String(purchaseId), 'PURCHASE', req.user.id);
@@ -3793,30 +3794,30 @@ app.post('/api/purchases', authenticateToken, (req, res) => {
 
                 // Supplier Ledger Update
                 db.run(
-                    `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, amount, type, description)
-                     VALUES (?, ?, ?, ?, 'purchase', ?)`,
-                    [generateUUID(), supplier_id, purchaseId, net_amount, `Purchase Invoice ${supplier_invoice_no || purchaseId}`]
+                    `INSERT INTO supplier_ledger(uuid, supplier_id, purchase_id, amount, type, description)
+VALUES(?, ?, ?, ?, 'purchase', ?)`,
+                    [generateUUID(), supplier_id, purchaseId, net_amount, `Purchase Invoice ${supplier_invoice_no || purchaseId} `]
                 );
 
                 if (amount_paid > 0) {
                     db.run(
-                        `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, amount, type, description)
-                         VALUES (?, ?, ?, ?, 'payment', ?)`,
-                        [generateUUID(), supplier_id, purchaseId, amount_paid, `Payment for Purchase Invoice ${supplier_invoice_no || purchaseId}`]
+                        `INSERT INTO supplier_ledger(uuid, supplier_id, purchase_id, amount, type, description)
+VALUES(?, ?, ?, ?, 'payment', ?)`,
+                        [generateUUID(), supplier_id, purchaseId, amount_paid, `Payment for Purchase Invoice ${supplier_invoice_no || purchaseId} `]
                     );
 
                     db.run(
-                        `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, notes)
-                         VALUES (?, 'supplier', ?, ?, ?, ?, ?, ?)`,
+                        `INSERT INTO payments(uuid, party_type, party_id, amount, payment_method, reference_no, user_id, notes)
+VALUES(?, 'supplier', ?, ?, ?, ?, ?, ?)`,
                         [generateUUID(), supplier_id, amount_paid, payment_method || 'cash', supplier_invoice_no || String(purchaseId), req.user.id, `Supplier Purchase Payment`]
                     );
                 }
 
-                db.run(`UPDATE suppliers SET balance = balance + ? WHERE id = ?`, [remainingBalance, supplier_id]);
+                db.run(`UPDATE suppliers SET balance = balance + ? WHERE id = ? `, [remainingBalance, supplier_id]);
 
                 db.run("COMMIT", (err) => {
                     if (err) return res.status(500).json({ error: err.message });
-                    logAudit(req.user.id, req.user.username, 'CREATE_PURCHASE', 'purchases', purchaseId, `Net Amount: ${net_amount}`);
+                    logAudit(req.user.id, req.user.username, 'CREATE_PURCHASE', 'purchases', purchaseId, `Net Amount: ${net_amount} `);
                     syncEngine.enqueueSync('PURCHASE', 'purchases', purchaseId, {
                         ...req.body,
                         id: purchaseId,
@@ -3852,7 +3853,7 @@ app.get('/api/purchases', (req, res) => {
             GROUP BY p.id
             ORDER BY COALESCE(p.invoice_date, p.created_at) DESC, p.id DESC
             LIMIT 500
-        `, [], (err, rows) => {
+    `, [], (err, rows) => {
             if (err) return res.status(500).json({ error: err.message });
             res.json(rows);
         });
@@ -3904,7 +3905,7 @@ app.get('/api/purchases', (req, res) => {
         const yDate = new Date();
         yDate.setDate(yDate.getDate() - 1);
         const pad = (n) => String(n).padStart(2, '0');
-        const yStr = `${yDate.getFullYear()}-${pad(yDate.getMonth() + 1)}-${pad(yDate.getDate())}`;
+        const yStr = `${yDate.getFullYear()} -${pad(yDate.getMonth() + 1)} -${pad(yDate.getDate())} `;
         whereClauses.push('(p.invoice_date = ? OR DATE(p.created_at) = ?)');
         params.push(yStr, yStr);
     } else if (dateDuration === 'this_week') {
@@ -3913,13 +3914,13 @@ app.get('/api/purchases', (req, res) => {
         const diff = now.getDate() - day + (day === 0 ? -6 : 1);
         const monday = new Date(now.setDate(diff));
         const pad = (n) => String(n).padStart(2, '0');
-        const mStr = `${monday.getFullYear()}-${pad(monday.getMonth() + 1)}-${pad(monday.getDate())}`;
+        const mStr = `${monday.getFullYear()} -${pad(monday.getMonth() + 1)} -${pad(monday.getDate())} `;
         whereClauses.push('COALESCE(p.invoice_date, DATE(p.created_at)) >= ? AND COALESCE(p.invoice_date, DATE(p.created_at)) <= ?');
         params.push(mStr, today);
     } else if (dateDuration === 'this_month') {
         const now = new Date();
         const pad = (n) => String(n).padStart(2, '0');
-        const mStart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+        const mStart = `${now.getFullYear()} -${pad(now.getMonth() + 1)}-01`;
         whereClauses.push('COALESCE(p.invoice_date, DATE(p.created_at)) >= ? AND COALESCE(p.invoice_date, DATE(p.created_at)) <= ?');
         params.push(mStart, today);
     } else if (dateDuration === 'custom' && (startDate || endDate)) {
@@ -3935,20 +3936,20 @@ app.get('/api/purchases', (req, res) => {
         }
     }
 
-    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')} ` : '';
 
     // 1. Count matching bills and compute summary KPIs in one query
     const countSql = `
-        SELECT 
-            COUNT(DISTINCT p.id) as total,
-            COALESCE(SUM(p.net_amount), 0) as total_purchases_amount,
-            COALESCE(SUM(p.amount_paid), 0) as total_paid_amount,
-            COALESCE(SUM(p.remaining_balance), 0) as total_due_amount,
-            COUNT(DISTINCT p.supplier_id) as active_suppliers_count
+SELECT
+COUNT(DISTINCT p.id) as total,
+    COALESCE(SUM(p.net_amount), 0) as total_purchases_amount,
+    COALESCE(SUM(p.amount_paid), 0) as total_paid_amount,
+    COALESCE(SUM(p.remaining_balance), 0) as total_due_amount,
+    COUNT(DISTINCT p.supplier_id) as active_suppliers_count
         FROM purchases p
         LEFT JOIN suppliers s ON p.supplier_id = s.id
         ${whereSql}
-    `;
+`;
 
     db.get(countSql, params, (err, countRow) => {
         if (err) return res.status(500).json({ error: err.message });
@@ -3965,8 +3966,8 @@ app.get('/api/purchases', (req, res) => {
             ${whereSql}
             GROUP BY p.id
             ORDER BY COALESCE(p.invoice_date, p.created_at) DESC, p.id DESC
-            LIMIT ? OFFSET ?
-        `;
+LIMIT ? OFFSET ?
+    `;
 
         db.all(dataSql, [...params, limit, offset], (dataErr, rows) => {
             if (dataErr) return res.status(500).json({ error: dataErr.message });
@@ -4004,8 +4005,8 @@ app.post('/api/payments', authenticateToken, (req, res) => {
         const nowDate = payment_date || getLocalDate();
 
         db.run(
-            `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, payment_date, notes, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'DEVICE-CASHIER-01', ?, ?, ?)`,
+            `INSERT INTO payments(uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, payment_date, notes, created_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, 'DEVICE-CASHIER-01', ?, ?, ?)`,
             [paymentUUID, party_type, party_id, amount, payment_method || 'cash', reference_no || '', req.user.id, nowDate, notes || '', nowTime],
             function (err) {
                 if (err) {
@@ -4016,22 +4017,22 @@ app.post('/api/payments', authenticateToken, (req, res) => {
 
                 if (party_type === 'customer') {
                     db.run(
-                        `INSERT INTO customer_ledger (uuid, customer_id, payment_id, amount, type, description, payment_method, payment_date, created_at)
-                         VALUES (?, ?, ?, ?, 'payment', ?, ?, ?, ?)`,
-                        [generateUUID(), party_id, paymentId, amount, notes || `Payment Received (${payment_method})`, payment_method || 'cash', nowDate, nowTime]
+                        `INSERT INTO customer_ledger(uuid, customer_id, payment_id, amount, type, description, payment_method, payment_date, created_at)
+VALUES(?, ?, ?, ?, 'payment', ?, ?, ?, ?)`,
+                        [generateUUID(), party_id, paymentId, amount, notes || `Payment Received(${payment_method})`, payment_method || 'cash', nowDate, nowTime]
                     );
-                    db.run(`UPDATE customers SET balance = balance - ? WHERE id = ?`, [amount, party_id]);
+                    db.run(`UPDATE customers SET balance = balance - ? WHERE id = ? `, [amount, party_id]);
 
                     if ((payment_method || 'cash') === 'cash') {
                         db.run(`UPDATE cash_registers SET customer_payments = customer_payments + ? WHERE user_id = ? AND status = 'open'`, [amount, req.user.id]);
                     }
                 } else if (party_type === 'supplier') {
                     db.run(
-                        `INSERT INTO supplier_ledger (uuid, supplier_id, payment_id, amount, type, description, payment_date, created_at)
-                         VALUES (?, ?, ?, ?, 'payment', ?, ?, ?)`,
-                        [generateUUID(), party_id, paymentId, amount, notes || `Payment Made (${payment_method})`, nowDate, nowTime]
+                        `INSERT INTO supplier_ledger(uuid, supplier_id, payment_id, amount, type, description, payment_date, created_at)
+VALUES(?, ?, ?, ?, 'payment', ?, ?, ?)`,
+                        [generateUUID(), party_id, paymentId, amount, notes || `Payment Made(${payment_method})`, nowDate, nowTime]
                     );
-                    db.run(`UPDATE suppliers SET balance = balance - ? WHERE id = ?`, [amount, party_id]);
+                    db.run(`UPDATE suppliers SET balance = balance - ? WHERE id = ? `, [amount, party_id]);
 
                     if ((payment_method || 'cash') === 'cash') {
                         db.run(`UPDATE cash_registers SET cash_withdrawals = cash_withdrawals + ? WHERE user_id = ? AND status = 'open'`, [amount, req.user.id]);
@@ -4090,7 +4091,7 @@ app.get('/api/payments', (req, res) => {
     if (search && search.trim()) {
         const q = `%${search.trim().toLowerCase()}%`;
         whereClauses.push(`(
-            LOWER(COALESCE(p.reference_no, '')) LIKE ? OR
+    LOWER(COALESCE(p.reference_no, '')) LIKE ? OR
             LOWER(COALESCE(p.notes, '')) LIKE ? OR
             LOWER(COALESCE(c.name, sup.name, s.remarks, 'Walk-in Customer')) LIKE ? OR
             LOWER(COALESCE(c.business_name, sup.company_name, 'Direct Cash Sale')) LIKE ? OR
@@ -4101,18 +4102,18 @@ app.get('/api/payments', (req, res) => {
         params.push(q, q, q, q, q, q, q);
     }
 
-    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')} ` : '';
 
     if (!isPaginated) {
         // Backward-compatible unpaginated query for other modules
         const query = `
             SELECT p.*,
-                   COALESCE(c.name, sup.name, NULLIF(TRIM(REPLACE(s.remarks, 'Walk-in:', '')), ''), 'Walk-in Customer') as party_name,
-                   COALESCE(c.business_name, sup.company_name, 'Direct Cash Sale') as party_business,
-                   COALESCE(c.phone, sup.phone, '') as party_phone,
-                   COALESCE(c.address, sup.address, '') as party_address,
-                   COALESCE(c.balance, sup.balance, 0) as party_current_balance,
-                   u.username as cashier_name
+    COALESCE(c.name, sup.name, NULLIF(TRIM(REPLACE(s.remarks, 'Walk-in:', '')), ''), 'Walk-in Customer') as party_name,
+    COALESCE(c.business_name, sup.company_name, 'Direct Cash Sale') as party_business,
+    COALESCE(c.phone, sup.phone, '') as party_phone,
+    COALESCE(c.address, sup.address, '') as party_address,
+    COALESCE(c.balance, sup.balance, 0) as party_current_balance,
+    u.username as cashier_name
             FROM payments p
             LEFT JOIN customers c ON p.party_type = 'customer' AND p.party_id = c.id
             LEFT JOIN suppliers sup ON p.party_type = 'supplier' AND p.party_id = sup.id
@@ -4121,7 +4122,7 @@ app.get('/api/payments', (req, res) => {
             ${whereSql}
             ORDER BY p.created_at DESC, p.id DESC
             LIMIT 1000
-        `;
+    `;
         return db.all(query, params, (err, rows) => {
             if (err) return res.status(500).json({ error: err.message });
             res.json(rows);
@@ -4131,24 +4132,24 @@ app.get('/api/payments', (req, res) => {
     // Paginated flow:
     // 1. Single aggregate summary query for fast KPI cards and total count
     const summaryQuery = `
-        SELECT 
-            COUNT(*) as total_count,
-            COALESCE(SUM(p.amount), 0) as total_amount,
-            COALESCE(SUM(CASE WHEN p.party_type = 'customer' THEN p.amount ELSE 0 END), 0) as customer_amount,
-            COALESCE(SUM(CASE WHEN p.party_type = 'supplier' THEN p.amount ELSE 0 END), 0) as supplier_amount,
-            COALESCE(SUM(CASE WHEN p.party_type = 'customer' THEN 1 ELSE 0 END), 0) as customer_count,
-            COALESCE(SUM(CASE WHEN p.party_type = 'supplier' THEN 1 ELSE 0 END), 0) as supplier_count,
-            COALESCE(SUM(CASE WHEN LOWER(p.payment_method) = 'cash' THEN p.amount ELSE 0 END), 0) as cash_amount,
-            COALESCE(SUM(CASE WHEN LOWER(p.payment_method) = 'bank' THEN p.amount ELSE 0 END), 0) as bank_amount,
-            COALESCE(SUM(CASE WHEN LOWER(p.payment_method) IN ('easypaisa', 'jazzcash') THEN p.amount ELSE 0 END), 0) as online_amount,
-            COALESCE(SUM(CASE WHEN LOWER(p.payment_method) = 'cheque' THEN p.amount ELSE 0 END), 0) as cheque_amount
+SELECT
+COUNT(*) as total_count,
+    COALESCE(SUM(p.amount), 0) as total_amount,
+    COALESCE(SUM(CASE WHEN p.party_type = 'customer' THEN p.amount ELSE 0 END), 0) as customer_amount,
+    COALESCE(SUM(CASE WHEN p.party_type = 'supplier' THEN p.amount ELSE 0 END), 0) as supplier_amount,
+    COALESCE(SUM(CASE WHEN p.party_type = 'customer' THEN 1 ELSE 0 END), 0) as customer_count,
+    COALESCE(SUM(CASE WHEN p.party_type = 'supplier' THEN 1 ELSE 0 END), 0) as supplier_count,
+    COALESCE(SUM(CASE WHEN LOWER(p.payment_method) = 'cash' THEN p.amount ELSE 0 END), 0) as cash_amount,
+    COALESCE(SUM(CASE WHEN LOWER(p.payment_method) = 'bank' THEN p.amount ELSE 0 END), 0) as bank_amount,
+    COALESCE(SUM(CASE WHEN LOWER(p.payment_method) IN('easypaisa', 'jazzcash') THEN p.amount ELSE 0 END), 0) as online_amount,
+    COALESCE(SUM(CASE WHEN LOWER(p.payment_method) = 'cheque' THEN p.amount ELSE 0 END), 0) as cheque_amount
         FROM payments p
         LEFT JOIN customers c ON p.party_type = 'customer' AND p.party_id = c.id
         LEFT JOIN suppliers sup ON p.party_type = 'supplier' AND p.party_id = sup.id
         LEFT JOIN sales s ON p.reference_no = s.invoice_no
         LEFT JOIN users u ON p.user_id = u.id
         ${whereSql}
-    `;
+`;
 
     db.get(summaryQuery, params, (err, summaryRow) => {
         if (err) return res.status(500).json({ error: err.message });
@@ -4184,12 +4185,12 @@ app.get('/api/payments', (req, res) => {
         // 2. Fetch only the current page of rows
         const paginatedQuery = `
             SELECT p.*,
-                   COALESCE(c.name, sup.name, NULLIF(TRIM(REPLACE(s.remarks, 'Walk-in:', '')), ''), 'Walk-in Customer') as party_name,
-                   COALESCE(c.business_name, sup.company_name, 'Direct Cash Sale') as party_business,
-                   COALESCE(c.phone, sup.phone, '') as party_phone,
-                   COALESCE(c.address, sup.address, '') as party_address,
-                   COALESCE(c.balance, sup.balance, 0) as party_current_balance,
-                   u.username as cashier_name
+    COALESCE(c.name, sup.name, NULLIF(TRIM(REPLACE(s.remarks, 'Walk-in:', '')), ''), 'Walk-in Customer') as party_name,
+    COALESCE(c.business_name, sup.company_name, 'Direct Cash Sale') as party_business,
+    COALESCE(c.phone, sup.phone, '') as party_phone,
+    COALESCE(c.address, sup.address, '') as party_address,
+    COALESCE(c.balance, sup.balance, 0) as party_current_balance,
+    u.username as cashier_name
             FROM payments p
             LEFT JOIN customers c ON p.party_type = 'customer' AND p.party_id = c.id
             LEFT JOIN suppliers sup ON p.party_type = 'supplier' AND p.party_id = sup.id
@@ -4197,8 +4198,8 @@ app.get('/api/payments', (req, res) => {
             LEFT JOIN users u ON p.user_id = u.id
             ${whereSql}
             ORDER BY p.created_at DESC, p.id DESC
-            LIMIT ? OFFSET ?
-        `;
+LIMIT ? OFFSET ?
+    `;
 
         db.all(paginatedQuery, [...params, limit, offset], (err, rows) => {
             if (err) return res.status(500).json({ error: err.message });
@@ -4235,18 +4236,18 @@ app.get('/api/payments', (req, res) => {
 app.get('/api/payments/:id', (req, res) => {
     const query = `
         SELECT p.*,
-               COALESCE(c.name, sup.name, '') as party_name,
-               COALESCE(c.business_name, sup.company_name, '') as party_business,
-               COALESCE(c.phone, sup.phone, '') as party_phone,
-               COALESCE(c.address, sup.address, '') as party_address,
-               COALESCE(c.balance, sup.balance, 0) as party_current_balance,
-               u.username as cashier_name
+    COALESCE(c.name, sup.name, '') as party_name,
+    COALESCE(c.business_name, sup.company_name, '') as party_business,
+    COALESCE(c.phone, sup.phone, '') as party_phone,
+    COALESCE(c.address, sup.address, '') as party_address,
+    COALESCE(c.balance, sup.balance, 0) as party_current_balance,
+    u.username as cashier_name
         FROM payments p
         LEFT JOIN customers c ON p.party_type = 'customer' AND p.party_id = c.id
         LEFT JOIN suppliers sup ON p.party_type = 'supplier' AND p.party_id = sup.id
         LEFT JOIN users u ON p.user_id = u.id
         WHERE p.id = ? OR p.uuid = ?
-        LIMIT 1
+    LIMIT 1
     `;
     db.get(query, [req.params.id, req.params.id], (err, row) => {
         if (err) return res.status(500).json({ error: err.message });
@@ -4267,8 +4268,8 @@ app.post('/api/expenses', authenticateToken, (req, res) => {
     if (!amount || !description) return res.status(400).json({ error: 'Amount and description required' });
 
     db.run(
-        `INSERT INTO expenses (uuid, category, amount, description, payment_method, expense_date, user_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO expenses(uuid, category, amount, description, payment_method, expense_date, user_id)
+VALUES(?, ?, ?, ?, ?, ?, ?)`,
         [generateUUID(), category || 'Other', amount, description, payment_method || 'cash', expense_date || getLocalDate(), req.user.id],
         function (err) {
             if (err) return res.status(500).json({ error: err.message });
@@ -4294,7 +4295,7 @@ app.post('/api/cash-register/open', authenticateToken, (req, res) => {
         if (existing) return res.status(400).json({ error: 'Shift already open' });
 
         db.run(
-            `INSERT INTO cash_registers (uuid, user_id, device_id, opening_cash, status) VALUES (?, ?, 'DEVICE-CASHIER-01', ?, 'open')`,
+            `INSERT INTO cash_registers(uuid, user_id, device_id, opening_cash, status) VALUES(?, ?, 'DEVICE-CASHIER-01', ?, 'open')`,
             [generateUUID(), req.user.id, opening_cash || 0],
             function (err) {
                 if (err) return res.status(500).json({ error: err.message });
@@ -4315,7 +4316,7 @@ app.post('/api/cash-register/close', authenticateToken, (req, res) => {
         db.run(
             `UPDATE cash_registers 
              SET closing_cash = ?, expected_cash = ?, actual_cash = ?, difference = ?, status = 'closed', closed_at = CURRENT_TIMESTAMP 
-             WHERE id = ?`,
+             WHERE id = ? `,
             [actual_cash || 0, expectedCash, actual_cash || 0, diff, reg.id],
             function (err) {
                 if (err) return res.status(500).json({ error: err.message });
@@ -4330,14 +4331,14 @@ app.get('/api/reports/dashboard', authenticateToken, (req, res) => {
     const today = getLocalDate();
 
     const dashboardQuery = `
-        SELECT 
-            (SELECT IFNULL(SUM(net_amount), 0) FROM sales WHERE DATE(created_at) = ? AND status = 'completed') as todaySales,
-            (SELECT IFNULL(SUM(net_amount), 0) FROM purchases WHERE DATE(created_at) = ?) as todayPurchases,
-            (SELECT IFNULL(SUM(amount), 0) FROM expenses WHERE DATE(expense_date) = ?) as todayExpenses,
+        SELECT
+    (SELECT IFNULL(SUM(net_amount), 0) FROM sales WHERE DATE(created_at) = ? AND status = 'completed') as todaySales,
+    (SELECT IFNULL(SUM(net_amount), 0) FROM purchases WHERE DATE(created_at) = ?) as todayPurchases,
+        (SELECT IFNULL(SUM(amount), 0) FROM expenses WHERE DATE(expense_date) = ?) as todayExpenses,
             (SELECT IFNULL(SUM(amount), 0) FROM payments WHERE DATE(payment_date) = ?) as todayPayments,
-            (SELECT IFNULL(SUM(balance), 0) FROM customers WHERE is_deleted = 0 AND balance > 0) as totalReceivables,
-            (SELECT IFNULL(SUM(balance), 0) FROM suppliers WHERE is_deleted = 0 AND balance > 0) as totalPayables,
-            (SELECT COUNT(*) FROM product_variants WHERE current_stock <= minimum_stock AND is_deleted = 0) as lowStockCount
+                (SELECT IFNULL(SUM(balance), 0) FROM customers WHERE is_deleted = 0 AND balance > 0) as totalReceivables,
+                    (SELECT IFNULL(SUM(balance), 0) FROM suppliers WHERE is_deleted = 0 AND balance > 0) as totalPayables,
+                        (SELECT COUNT(*) FROM product_variants WHERE current_stock <= minimum_stock AND is_deleted = 0) as lowStockCount
     `;
 
     db.get(dashboardQuery, [today, today, today, today], (err, row) => {
@@ -4369,16 +4370,16 @@ app.get('/api/reports/financial-summary', (req, res) => {
     const { startDate, endDate } = req.query;
 
     const hasDates = !!(startDate && endDate);
-    const saleDateClause = hasDates ? `AND DATE(s.created_at) >= ? AND DATE(s.created_at) <= ?` : '';
-    const payDateClause = hasDates ? `AND ( (p.payment_date IS NOT NULL AND DATE(p.payment_date) >= ? AND DATE(p.payment_date) <= ?) OR (p.payment_date IS NULL AND DATE(p.created_at) >= ? AND DATE(p.created_at) <= ?) )` : '';
-    const expDateClause = hasDates ? `AND ( (e.expense_date IS NOT NULL AND DATE(e.expense_date) >= ? AND DATE(e.expense_date) <= ?) OR (e.expense_date IS NULL AND DATE(e.created_at) >= ? AND DATE(e.created_at) <= ?) )` : '';
+    const saleDateClause = hasDates ? `AND DATE(s.created_at) >= ? AND DATE(s.created_at) <= ? ` : '';
+    const payDateClause = hasDates ? `AND((p.payment_date IS NOT NULL AND DATE(p.payment_date) >= ? AND DATE(p.payment_date) <= ?) OR(p.payment_date IS NULL AND DATE(p.created_at) >= ? AND DATE(p.created_at) <= ?) )` : '';
+    const expDateClause = hasDates ? `AND((e.expense_date IS NOT NULL AND DATE(e.expense_date) >= ? AND DATE(e.expense_date) <= ?) OR(e.expense_date IS NULL AND DATE(e.created_at) >= ? AND DATE(e.created_at) <= ?) )` : '';
 
     // Recovered Dues (Wasooli) are ONLY payments recovered from previous bills (created before startDate) or FIFO/on-account debt recovery.
     // Exclude only the initial checkout payment already counted in initial_amount_paid (so same-day later FIFO/Wasooli recoveries ARE counted)
-    const recExcludeClause = `AND NOT (
-        s.id IS NOT NULL
+    const recExcludeClause = `AND NOT(
+                            s.id IS NOT NULL
         AND COALESCE(s.initial_amount_paid, 0) > 0
-        AND (p.notes IS NULL OR (p.notes NOT LIKE '%FIFO%' AND p.notes NOT LIKE '%Wasooli%' AND p.notes NOT LIKE '%recovery%'))
+        AND(p.notes IS NULL OR(p.notes NOT LIKE '%FIFO%' AND p.notes NOT LIKE '%Wasooli%' AND p.notes NOT LIKE '%recovery%'))
         AND p.id = (SELECT MIN(p2.id) FROM payments p2 WHERE p2.reference_no = s.invoice_no)
         AND DATE(s.created_at) = DATE(COALESCE(p.payment_date, p.created_at))
     )`;
@@ -4391,128 +4392,128 @@ app.get('/api/reports/financial-summary', (req, res) => {
     const expParams = hasDates ? [startDate, endDate, startDate, endDate] : [];
 
     const qSales = `
-        SELECT 
-            COUNT(s.id) as sale_count,
-            IFNULL(SUM(s.gross_amount), 0) as total_gross_sale,
-            IFNULL(SUM(s.discount), 0) as total_discount,
-            IFNULL(SUM(s.net_amount), 0) as total_net_sale,
-            IFNULL(SUM(COALESCE(s.initial_amount_paid, s.amount_paid)), 0) as sales_cash_paid,
-            IFNULL(SUM(s.net_amount - COALESCE(s.initial_amount_paid, s.amount_paid)), 0) as new_dues_added,
-            IFNULL(SUM(
-                COALESCE((
-                    SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
+SELECT
+COUNT(s.id) as sale_count,
+    IFNULL(SUM(s.gross_amount), 0) as total_gross_sale,
+    IFNULL(SUM(s.discount), 0) as total_discount,
+    IFNULL(SUM(s.net_amount), 0) as total_net_sale,
+    IFNULL(SUM(COALESCE(s.initial_amount_paid, s.amount_paid)), 0) as sales_cash_paid,
+    IFNULL(SUM(s.net_amount - COALESCE(s.initial_amount_paid, s.amount_paid)), 0) as new_dues_added,
+    IFNULL(SUM(
+        COALESCE((
+            SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
                     FROM sale_items si
                     LEFT JOIN product_packagings pp ON pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id
                     WHERE si.sale_id = s.id
-                ), 0)
+    ), 0)
             ), 0) as total_cogs,
-            IFNULL(SUM(
-                s.net_amount - COALESCE((
-                    SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
+    IFNULL(SUM(
+        s.net_amount - COALESCE((
+            SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
                     FROM sale_items si
                     LEFT JOIN product_packagings pp ON pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id
                     WHERE si.sale_id = s.id
-                ), 0)
+    ), 0)
             ), 0) as total_profit,
-            IFNULL(SUM(
-                CASE 
-                    WHEN s.net_amount > 0 AND (${pendingDueExpr}) > 0 THEN
-                        (s.net_amount - COALESCE((
-                            SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
+    IFNULL(SUM(
+        CASE 
+                    WHEN s.net_amount > 0 AND(${pendingDueExpr}) > 0 THEN
+        (s.net_amount - COALESCE((
+            SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
                             FROM sale_items si
                             LEFT JOIN product_packagings pp ON pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id
                             WHERE si.sale_id = s.id
-                        ), 0)) * (MIN(s.net_amount, ${pendingDueExpr}) / s.net_amount)
+        ), 0)) * (MIN(s.net_amount, ${pendingDueExpr}) / s.net_amount)
                     ELSE 0
-                END
+END
             ), 0) as pending_profit
         FROM sales s 
         WHERE s.status = 'completed' ${saleDateClause}
-    `;
+`;
 
     const qRecoveredDues = `
-        SELECT 
-            IFNULL(SUM(p.amount), 0) as recovered_dues,
-            IFNULL(SUM(
-                p.amount * (
-                    CASE 
-                        -- 1. Exact match on sale invoice
+SELECT
+IFNULL(SUM(p.amount), 0) as recovered_dues,
+    IFNULL(SUM(
+        p.amount * (
+            CASE 
+                        --1. Exact match on sale invoice
                         WHEN s.id IS NOT NULL AND s.net_amount > 0 THEN
                             MAX(0.0, (s.net_amount - COALESCE((
-                                SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
+                SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
                                 FROM sale_items si
                                 LEFT JOIN product_packagings pp ON pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id
                                 WHERE si.sale_id = s.id
-                            ), 0)) * 1.0 / s.net_amount)
+            ), 0)) * 1.0 / s.net_amount)
 
-                        -- 2. Customer average margin if no invoice match
+--2. Customer average margin if no invoice match
                         ELSE COALESCE(
-                            (
-                                SELECT (SUM(cs.net_amount) - SUM(COALESCE((
-                                    SELECT SUM(csi.quantity * COALESCE(cpp.purchase_price, (SELECT cpp2.purchase_price FROM product_packagings cpp2 WHERE cpp2.variant_id = csi.variant_id AND cpp2.is_default = 1 LIMIT 1), 0))
+    (
+        SELECT(SUM(cs.net_amount) - SUM(COALESCE((
+            SELECT SUM(csi.quantity * COALESCE(cpp.purchase_price, (SELECT cpp2.purchase_price FROM product_packagings cpp2 WHERE cpp2.variant_id = csi.variant_id AND cpp2.is_default = 1 LIMIT 1), 0))
                                     FROM sale_items csi
                                     LEFT JOIN product_packagings cpp ON cpp.variant_id = csi.variant_id AND cpp.packaging_type_id = csi.packaging_type_id
                                     WHERE csi.sale_id = cs.id
-                                ), 0))) * 1.0 / NULLIF(SUM(cs.net_amount), 0)
+        ), 0))) * 1.0 / NULLIF(SUM(cs.net_amount), 0)
                                 FROM sales cs 
                                 WHERE cs.customer_id = p.party_id AND cs.status = 'completed' AND cs.net_amount > 0
                             ),
-                            -- 3. Store-wide historical average margin
-                            (
-                                SELECT (SUM(asale.net_amount) - SUM(COALESCE((
-                                    SELECT SUM(asi.quantity * COALESCE(app.purchase_price, (SELECT app2.purchase_price FROM product_packagings app2 WHERE app2.variant_id = asi.variant_id AND app2.is_default = 1 LIMIT 1), 0))
+--3. Store - wide historical average margin
+    (
+        SELECT(SUM(asale.net_amount) - SUM(COALESCE((
+            SELECT SUM(asi.quantity * COALESCE(app.purchase_price, (SELECT app2.purchase_price FROM product_packagings app2 WHERE app2.variant_id = asi.variant_id AND app2.is_default = 1 LIMIT 1), 0))
                                     FROM sale_items asi
                                     LEFT JOIN product_packagings app ON app.variant_id = asi.variant_id AND app.packaging_type_id = asi.packaging_type_id
                                     WHERE asi.sale_id = asale.id
-                                ), 0))) * 1.0 / NULLIF(SUM(asale.net_amount), 0)
+        ), 0))) * 1.0 / NULLIF(SUM(asale.net_amount), 0)
                                 FROM sales asale 
                                 WHERE asale.status = 'completed' AND asale.net_amount > 0
                             ),
-                            0.15
+0.15
                         )
-                    END
+END
                 )
             ), 0) as recovered_dues_profit
         FROM payments p
         LEFT JOIN sales s ON p.reference_no = s.invoice_no
         WHERE p.party_type = 'customer' 
           AND p.amount > 0
-          AND (p.notes IS NULL OR (p.notes NOT LIKE '%Refund%' AND p.notes NOT LIKE '%return%'))
-          AND (p.reference_no IS NULL OR (p.reference_no NOT LIKE 'SALE-%' AND p.reference_no NOT LIKE 'RET-%'))
+AND(p.notes IS NULL OR(p.notes NOT LIKE '%Refund%' AND p.notes NOT LIKE '%return%'))
+AND(p.reference_no IS NULL OR(p.reference_no NOT LIKE 'SALE-%' AND p.reference_no NOT LIKE 'RET-%'))
           ${payDateClause}
           ${recExcludeClause}
-    `;
+`;
 
     const qExpenses = `
         SELECT IFNULL(SUM(e.amount), 0) as total_expenses
         FROM expenses e
-        WHERE 1=1 ${expDateClause}
-    `;
+        WHERE 1 = 1 ${expDateClause}
+`;
 
     const qStockPaid = `
         SELECT IFNULL(SUM(p.amount), 0) as stock_paid
         FROM payments p
         WHERE p.party_type = 'supplier' AND p.amount > 0 ${payDateClause}
-    `;
+`;
 
-    const returnDateClause = hasDates ? `AND DATE(sr.created_at) >= ? AND DATE(sr.created_at) <= ?` : '';
+    const returnDateClause = hasDates ? `AND DATE(sr.created_at) >= ? AND DATE(sr.created_at) <= ? ` : '';
     const qReturns = `
-        SELECT 
-            COUNT(sr.id) as return_count,
-            IFNULL(SUM(sr.total_refund), 0) as total_returns,
-            IFNULL(SUM(CASE WHEN sr.refund_method = 'cash' THEN sr.total_refund ELSE 0 END), 0) as cash_refunds,
-            IFNULL(SUM(CASE WHEN sr.refund_method = 'credit' OR sr.refund_method IS NULL THEN sr.total_refund ELSE 0 END), 0) as credit_returns,
-            IFNULL(SUM((
-                SELECT SUM(sri.quantity * (sri.refund_price - COALESCE(pp.purchase_price, (
-                    SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = sri.variant_id AND pp2.is_default = 1 LIMIT 1
-                ), 0)))
+        SELECT
+COUNT(sr.id) as return_count,
+    IFNULL(SUM(sr.total_refund), 0) as total_returns,
+    IFNULL(SUM(CASE WHEN sr.refund_method = 'cash' THEN sr.total_refund ELSE 0 END), 0) as cash_refunds,
+    IFNULL(SUM(CASE WHEN sr.refund_method = 'credit' OR sr.refund_method IS NULL THEN sr.total_refund ELSE 0 END), 0) as credit_returns,
+    IFNULL(SUM((
+        SELECT SUM(sri.quantity * (sri.refund_price - COALESCE(pp.purchase_price, (
+            SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = sri.variant_id AND pp2.is_default = 1 LIMIT 1
+        ), 0)))
                 FROM sale_return_items sri
                 LEFT JOIN product_packagings pp ON pp.variant_id = sri.variant_id AND pp.packaging_type_id = sri.packaging_type_id
                 WHERE sri.sale_return_id = sr.id
-            )), 0) as returned_profit
+    )), 0) as returned_profit
         FROM sale_returns sr
-        WHERE (sr.status IS NULL OR sr.status != 'void') ${returnDateClause}
-    `;
+WHERE(sr.status IS NULL OR sr.status != 'void') ${returnDateClause}
+`;
     const retParams = hasDates ? [startDate, endDate] : [];
 
     db.get(qSales, saleParams, (err, salesRow) => {
@@ -4594,29 +4595,29 @@ app.get('/api/reports/item-sales', (req, res) => {
     const { startDate, endDate } = req.query;
 
     const hasDates = !!(startDate && endDate);
-    const dateClause = hasDates ? `AND DATE(s.created_at) >= ? AND DATE(s.created_at) <= ?` : '';
+    const dateClause = hasDates ? `AND DATE(s.created_at) >= ? AND DATE(s.created_at) <= ? ` : '';
     const params = hasDates ? [startDate, endDate] : [];
 
     const query = `
-        SELECT 
-            si.variant_id,
-            p.name as product_name,
-            v.variant_name,
-            v.sku,
-            COALESCE(pt.name, 'Unit') as packaging_name,
-            COALESCE(pp.conversion_factor, 1) as conversion_factor,
-            SUM(si.quantity) as quantity_sold,
-            ROUND(AVG(si.price), 2) as avg_sale_price,
-            ROUND(SUM(si.total), 2) as total_sales_amount,
-            ROUND(SUM(si.discount), 2) as total_discount,
-            COALESCE(pp.purchase_price, 0) as purchase_price,
-            ROUND(SUM(si.quantity * COALESCE(pp.purchase_price, 0)), 2) as total_cost_amount,
-            ROUND(SUM(si.total) - SUM(si.quantity * COALESCE(pp.purchase_price, 0)), 2) as total_profit,
-            CASE 
+        SELECT
+si.variant_id,
+    p.name as product_name,
+    v.variant_name,
+    v.sku,
+    COALESCE(pt.name, 'Unit') as packaging_name,
+    COALESCE(pp.conversion_factor, 1) as conversion_factor,
+    SUM(si.quantity) as quantity_sold,
+    ROUND(AVG(si.price), 2) as avg_sale_price,
+    ROUND(SUM(si.total), 2) as total_sales_amount,
+    ROUND(SUM(si.discount), 2) as total_discount,
+    COALESCE(pp.purchase_price, 0) as purchase_price,
+    ROUND(SUM(si.quantity * COALESCE(pp.purchase_price, 0)), 2) as total_cost_amount,
+    ROUND(SUM(si.total) - SUM(si.quantity * COALESCE(pp.purchase_price, 0)), 2) as total_profit,
+    CASE 
                 WHEN SUM(si.total) > 0 
                 THEN ROUND(((SUM(si.total) - SUM(si.quantity * COALESCE(pp.purchase_price, 0))) / SUM(si.total)) * 100, 1)
-                ELSE 0 
-            END as profit_margin_percent
+                ELSE 0
+END as profit_margin_percent
         FROM sale_items si
         JOIN sales s ON si.sale_id = s.id
         JOIN product_variants v ON si.variant_id = v.id
@@ -4826,7 +4827,7 @@ app.post('/api/users', authenticateToken, requireAdmin, (req, res) => {
         [uuid, username, password, role, full_name || '', phone || ''],
         function (err) {
             if (err) return res.status(500).json({ error: err.message });
-            logAudit(req.user.id, req.user.username, 'CREATE_USER', 'users', this.lastID, `Created ${role} user: ${username}`);
+            logAudit(req.user.id, req.user.username, 'CREATE_USER', 'users', this.lastID, `Created ${role} user: ${username} `);
             res.json({ success: true, id: this.lastID, uuid, username, role });
         }
     );
@@ -4840,7 +4841,7 @@ app.delete('/api/users/:id', authenticateToken, requireAdmin, (req, res) => {
 
     db.run("UPDATE users SET is_deleted = 1 WHERE id = ?", [id], function (err) {
         if (err) return res.status(500).json({ error: err.message });
-        logAudit(req.user.id, req.user.username, 'DELETE_USER', 'users', id, `Deactivated user ID ${id}`);
+        logAudit(req.user.id, req.user.username, 'DELETE_USER', 'users', id, `Deactivated user ID ${id} `);
         res.json({ success: true });
     });
 });
@@ -4861,8 +4862,8 @@ app.post('/api/sales/returns', authenticateToken, (req, res) => {
             db.run("BEGIN TRANSACTION");
 
             db.run(
-                `INSERT INTO sale_returns (uuid, sale_id, customer_id, user_id, total_refund, return_type, refund_method, status, remarks, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?)`,
+                `INSERT INTO sale_returns(uuid, sale_id, customer_id, user_id, total_refund, return_type, refund_method, status, remarks, created_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?)`,
                 [returnUUID, sale_id || null, customer_id || null, req.user.id, total_refund, return_type || 'saleable', refund_method || 'credit', remarks || 'Customer sale return', returnNow],
                 function (err) {
                     if (err) {
@@ -4870,17 +4871,17 @@ app.post('/api/sales/returns', authenticateToken, (req, res) => {
                         return res.status(500).json({ error: err.message });
                     }
                     const returnId = this.lastID;
-                    const cnNumber = `CN-${String(returnId).padStart(5, '0')}`;
-                    const invRef = sale ? sale.invoice_no : (sale_id ? `INV-${sale_id}` : 'Direct');
+                    const cnNumber = `CN - ${String(returnId).padStart(5, '0')} `;
+                    const invRef = sale ? sale.invoice_no : (sale_id ? `INV - ${sale_id} ` : 'Direct');
 
                     const itemStmt = db.prepare(`
-                        INSERT INTO sale_return_items (uuid, sale_return_id, variant_id, packaging_type_id, quantity, refund_price)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                    `);
+                        INSERT INTO sale_return_items(uuid, sale_return_id, variant_id, packaging_type_id, quantity, refund_price)
+VALUES(?, ?, ?, ?, ?, ?)
+    `);
 
                     const movementStmt = db.prepare(`
-                        INSERT INTO stock_movements (uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, reference_id, reference_type, notes, user_id, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'SALE_RETURN', ?, ?, ?)
+                        INSERT INTO stock_movements(uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, reference_id, reference_type, notes, user_id, created_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'SALE_RETURN', ?, ?, ?)
                     `);
 
                     items.forEach(it => {
@@ -4892,8 +4893,8 @@ app.post('/api/sales/returns', authenticateToken, (req, res) => {
 
                         // If saleable stock: increase stock back!
                         if (return_type !== 'damaged') {
-                            db.run(`UPDATE product_variants SET current_stock = current_stock + ? WHERE id = ?`, [equivalentQty, it.variant_id]);
-                            db.run(`UPDATE inventory_stock SET quantity = quantity + ? WHERE variant_id = ?`, [equivalentQty, it.variant_id]);
+                            db.run(`UPDATE product_variants SET current_stock = current_stock + ? WHERE id = ? `, [equivalentQty, it.variant_id]);
+                            db.run(`UPDATE inventory_stock SET quantity = quantity + ? WHERE variant_id = ? `, [equivalentQty, it.variant_id]);
                         }
 
                         movementStmt.run(
@@ -4913,8 +4914,8 @@ app.post('/api/sales/returns', authenticateToken, (req, res) => {
                         // OPTION A: CASH REFUND (Cash paid out from counter drawer)
                         // Every cash refund explicitly references its Credit Note # and original invoice
                         db.run(
-                            `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
-                             VALUES (?, 'customer', ?, ?, 'cash', ?, ?, 'desktop', ?, ?, ?)`,
+                            `INSERT INTO payments(uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
+VALUES(?, 'customer', ?, ?, 'cash', ?, ?, 'desktop', ?, ?, ?)`,
                             [generateUUID(), customer_id || null, -total_refund, cnNumber, req.user.id, `Cash Refund for Credit Note #${cnNumber} (Bill #${invRef})`, returnDate, returnNow]
                         );
 
@@ -4926,8 +4927,8 @@ app.post('/api/sales/returns', authenticateToken, (req, res) => {
 
                         if (customer_id) {
                             db.run(
-                                `INSERT INTO customer_ledger (uuid, customer_id, sale_id, return_id, amount, type, description, payment_method, payment_date, created_at)
-                                 VALUES (?, ?, ?, ?, ?, 'return', ?, 'cash', ?, ?)`,
+                                `INSERT INTO customer_ledger(uuid, customer_id, sale_id, return_id, amount, type, description, payment_method, payment_date, created_at)
+VALUES(?, ?, ?, ?, ?, 'return', ?, 'cash', ?, ?)`,
                                 [generateUUID(), customer_id, sale_id || null, returnId, total_refund, `Sales Return #${cnNumber} (${return_type}) - Cash Refund Paid Out`, returnDate, returnNow]
                             );
                             // Customer balance remains unchanged because cash was handed back!
@@ -4936,19 +4937,19 @@ app.post('/api/sales/returns', authenticateToken, (req, res) => {
                         // OPTION B: STORE CREDIT / ADJUST KHATA (No cash given)
                         if (customer_id) {
                             db.run(
-                                `INSERT INTO customer_ledger (uuid, customer_id, sale_id, return_id, amount, type, description, payment_method, payment_date, created_at)
-                                 VALUES (?, ?, ?, ?, ?, 'return', ?, 'credit_note', ?, ?)`,
+                                `INSERT INTO customer_ledger(uuid, customer_id, sale_id, return_id, amount, type, description, payment_method, payment_date, created_at)
+VALUES(?, ?, ?, ?, ?, 'return', ?, 'credit_note', ?, ?)`,
                                 [generateUUID(), customer_id, sale_id || null, returnId, total_refund, `Sales Return #${cnNumber} (${return_type}) - Credited to Khata`, returnDate, returnNow]
                             );
                             // Reduce customer debt balance (or creates advance credit if already paid)
-                            db.run(`UPDATE customers SET balance = balance - ? WHERE id = ?`, [total_refund, customer_id]);
+                            db.run(`UPDATE customers SET balance = balance - ? WHERE id = ? `, [total_refund, customer_id]);
                         }
                         // Cash drawer remains untouched!
                     }
 
                     db.run("COMMIT", (err) => {
                         if (err) return res.status(500).json({ error: err.message });
-                        logAudit(req.user.id, req.user.username, 'SALE_RETURN', 'sale_returns', returnId, `Credit Note #${cnNumber}: Rs. ${total_refund} (${return_type}, Method: ${refund_method})`);
+                        logAudit(req.user.id, req.user.username, 'SALE_RETURN', 'sale_returns', returnId, `Credit Note #${cnNumber}: Rs.${total_refund} (${return_type}, Method: ${refund_method})`);
                         syncEngine.enqueueSync('SALE_RETURN', 'sale_returns', returnId, req.body);
                         res.json({ success: true, returnId, cnNumber });
                     });
@@ -4960,18 +4961,18 @@ app.post('/api/sales/returns', authenticateToken, (req, res) => {
     if (sale_id) {
         // Enforce Rule: Every return references original invoice & cannot exceed returnable balance
         db.get(`
-            SELECT s.*, 
-                   COALESCE((SELECT SUM(total_refund) FROM sale_returns WHERE sale_id = s.id AND (status IS NULL OR status != 'void')), 0) as prior_refunds
+            SELECT s.*,
+    COALESCE((SELECT SUM(total_refund) FROM sale_returns WHERE sale_id = s.id AND(status IS NULL OR status != 'void')), 0) as prior_refunds
             FROM sales s 
             WHERE s.id = ?
-        `, [sale_id], (err, sale) => {
+    `, [sale_id], (err, sale) => {
             if (err) return res.status(500).json({ error: err.message });
             if (!sale) return res.status(404).json({ error: `Original sale invoice #${sale_id} not found` });
 
             const available = (sale.net_amount || 0) - (sale.prior_refunds || 0);
             if (total_refund > available + 0.5) {
                 return res.status(400).json({
-                    error: `Refund amount (Rs. ${Number(total_refund).toLocaleString()}) cannot exceed remaining returnable balance (Rs. ${Math.round(available).toLocaleString()}) on invoice #${sale.invoice_no}`
+                    error: `Refund amount(Rs.${Number(total_refund).toLocaleString()}) cannot exceed remaining returnable balance(Rs.${Math.round(available).toLocaleString()}) on invoice #${sale.invoice_no} `
                 });
             }
             executeReturn(sale);
@@ -4979,32 +4980,32 @@ app.post('/api/sales/returns', authenticateToken, (req, res) => {
     } else if (customer_id) {
         // Enforce Rule: Direct customer return can only return items the customer actually bought, up to (bought - already_returned)
         const boughtSql = `
-            SELECT 
-                si.variant_id,
-                si.packaging_type_id,
-                p.name as product_name,
-                SUM(si.quantity) as total_bought,
-                COALESCE((
-                    SELECT SUM(sri.quantity)
+SELECT
+si.variant_id,
+    si.packaging_type_id,
+    p.name as product_name,
+    SUM(si.quantity) as total_bought,
+    COALESCE((
+        SELECT SUM(sri.quantity)
                     FROM sale_return_items sri
                     JOIN sale_returns sr ON sri.sale_return_id = sr.id
                     WHERE sr.customer_id = ?
-                      AND (sr.status IS NULL OR sr.status != 'void')
+        AND(sr.status IS NULL OR sr.status != 'void')
                       AND sri.variant_id = si.variant_id
                       AND sri.packaging_type_id = si.packaging_type_id
-                ), 0) as already_returned
+    ), 0) as already_returned
             FROM sale_items si
             JOIN sales s ON si.sale_id = s.id
             JOIN product_variants pv ON si.variant_id = pv.id
             JOIN products p ON pv.product_id = p.id
-            WHERE s.customer_id = ? AND (s.status IS NULL OR s.status != 'void')
+            WHERE s.customer_id = ? AND(s.status IS NULL OR s.status != 'void')
             GROUP BY si.variant_id, si.packaging_type_id
-        `;
+    `;
         db.all(boughtSql, [customer_id, customer_id], (bErr, boughtRows) => {
             if (bErr) return res.status(500).json({ error: bErr.message });
             const boughtMap = new Map();
             (boughtRows || []).forEach(r => {
-                boughtMap.set(`${r.variant_id}_${r.packaging_type_id}`, {
+                boughtMap.set(`${r.variant_id}_${r.packaging_type_id} `, {
                     name: r.product_name,
                     bought: Number(r.total_bought || 0),
                     returned: Number(r.already_returned || 0),
@@ -5013,7 +5014,7 @@ app.post('/api/sales/returns', authenticateToken, (req, res) => {
             });
 
             for (const it of items) {
-                const key = `${it.variant_id}_${it.packaging_type_id}`;
+                const key = `${it.variant_id}_${it.packaging_type_id} `;
                 const record = boughtMap.get(key);
                 if (!record) {
                     return res.status(400).json({ error: 'This customer has not purchased the selected item/packaging.' });
@@ -5041,7 +5042,7 @@ app.post('/api/sales/returns/:id/void', authenticateToken, requireAdmin, (req, r
         if (!ret) return res.status(404).json({ error: 'Sales return / Credit note not found' });
         if (ret.status === 'void') return res.status(400).json({ error: 'This credit note has already been voided' });
 
-        const cnNumber = `CN-${String(ret.id).padStart(5, '0')}`;
+        const cnNumber = `CN - ${String(ret.id).padStart(5, '0')} `;
         const returnNow = getLocalNow();
         const returnDate = getLocalDate();
 
@@ -5058,9 +5059,9 @@ app.post('/api/sales/returns/:id/void', authenticateToken, requireAdmin, (req, r
                 if (ret.refund_method === 'cash') {
                     // Reverse Cash Drawer Payout: Put cash back into business drawer
                     db.run(
-                        `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
-                         VALUES (?, 'customer', ?, ?, 'cash', ?, ?, 'desktop', ?, ?, ?)`,
-                        [generateUUID(), ret.customer_id || null, ret.total_refund, `VOID-${cnNumber}`, req.user.id, `Void Reversal of Cash Refund for Credit Note #${cnNumber}`, returnDate, returnNow]
+                        `INSERT INTO payments(uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
+VALUES(?, 'customer', ?, ?, 'cash', ?, ?, 'desktop', ?, ?, ?)`,
+                        [generateUUID(), ret.customer_id || null, ret.total_refund, `VOID - ${cnNumber} `, req.user.id, `Void Reversal of Cash Refund for Credit Note #${cnNumber} `, returnDate, returnNow]
                     );
 
                     db.run(
@@ -5070,19 +5071,19 @@ app.post('/api/sales/returns/:id/void', authenticateToken, requireAdmin, (req, r
 
                     if (ret.customer_id) {
                         db.run(
-                            `INSERT INTO customer_ledger (uuid, customer_id, sale_id, return_id, amount, type, description, payment_method, payment_date, created_at)
-                             VALUES (?, ?, ?, ?, ?, 'charge', ?, 'adjustment', ?, ?)`,
+                            `INSERT INTO customer_ledger(uuid, customer_id, sale_id, return_id, amount, type, description, payment_method, payment_date, created_at)
+VALUES(?, ?, ?, ?, ?, 'charge', ?, 'adjustment', ?, ?)`,
                             [generateUUID(), ret.customer_id, ret.sale_id || null, ret.id, ret.total_refund, `Void Reversal of Sales Return #${cnNumber} (${ret.return_type})`, returnDate, returnNow]
                         );
                     }
                 } else {
                     // Reverse Khata Store Credit: Add back to customer balance
                     if (ret.customer_id) {
-                        db.run(`UPDATE customers SET balance = balance + ? WHERE id = ?`, [ret.total_refund, ret.customer_id]);
+                        db.run(`UPDATE customers SET balance = balance + ? WHERE id = ? `, [ret.total_refund, ret.customer_id]);
 
                         db.run(
-                            `INSERT INTO customer_ledger (uuid, customer_id, sale_id, return_id, amount, type, description, payment_method, payment_date, created_at)
-                             VALUES (?, ?, ?, ?, ?, 'charge', ?, 'adjustment', ?, ?)`,
+                            `INSERT INTO customer_ledger(uuid, customer_id, sale_id, return_id, amount, type, description, payment_method, payment_date, created_at)
+VALUES(?, ?, ?, ?, ?, 'charge', ?, 'adjustment', ?, ?)`,
                             [generateUUID(), ret.customer_id, ret.sale_id || null, ret.id, ret.total_refund, `Void Reversal of Sales Return #${cnNumber} (${ret.return_type})`, returnDate, returnNow]
                         );
                     }
@@ -5091,20 +5092,20 @@ app.post('/api/sales/returns/:id/void', authenticateToken, requireAdmin, (req, r
                 // 3. Reverse Inventory (if stock was restocked, remove it back)
                 if (ret.return_type !== 'damaged' && items && items.length > 0) {
                     items.forEach(it => {
-                        db.run(`UPDATE product_variants SET current_stock = current_stock - ? WHERE id = ?`, [it.quantity, it.variant_id]);
-                        db.run(`UPDATE inventory_stock SET quantity = quantity - ? WHERE variant_id = ?`, [it.quantity, it.variant_id]);
+                        db.run(`UPDATE product_variants SET current_stock = current_stock - ? WHERE id = ? `, [it.quantity, it.variant_id]);
+                        db.run(`UPDATE inventory_stock SET quantity = quantity - ? WHERE variant_id = ? `, [it.quantity, it.variant_id]);
 
                         db.run(
-                            `INSERT INTO stock_movements (uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, reference_id, reference_type, notes, user_id, created_at)
-                             VALUES (?, ?, ?, 'RETURN_VOID', ?, ?, ?, 'SALE_RETURN', ?, ?, ?)`,
-                            [generateUUID(), it.variant_id, it.packaging_type_id, -it.quantity, -it.quantity, String(ret.id), `Void reversal of restocked return #${cnNumber}`, req.user.id, returnNow]
+                            `INSERT INTO stock_movements(uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, reference_id, reference_type, notes, user_id, created_at)
+VALUES(?, ?, ?, 'RETURN_VOID', ?, ?, ?, 'SALE_RETURN', ?, ?, ?)`,
+                            [generateUUID(), it.variant_id, it.packaging_type_id, -it.quantity, -it.quantity, String(ret.id), `Void reversal of restocked return #${cnNumber} `, req.user.id, returnNow]
                         );
                     });
                 }
 
                 db.run("COMMIT", (commitErr) => {
                     if (commitErr) return res.status(500).json({ error: commitErr.message });
-                    logAudit(req.user.id, req.user.username, 'VOID_SALE_RETURN', 'sale_returns', ret.id, `Voided Credit Note #${cnNumber} (Rs. ${ret.total_refund})`);
+                    logAudit(req.user.id, req.user.username, 'VOID_SALE_RETURN', 'sale_returns', ret.id, `Voided Credit Note #${cnNumber} (Rs.${ret.total_refund})`);
                     res.json({ success: true, message: `Credit Note #${cnNumber} successfully voided and reversed` });
                 });
             });
@@ -5116,10 +5117,10 @@ app.post('/api/sales/returns/:id/void', authenticateToken, requireAdmin, (req, r
 app.get('/api/sales/returns/:id', (req, res) => {
     const { id } = req.params;
     const query = `
-        SELECT sr.*, 
-               c.name as customer_name, c.business_name as customer_business, c.phone as customer_phone, c.mobile as customer_mobile, c.address as customer_address, c.balance as current_customer_balance,
-               s.invoice_no as original_invoice_no, s.created_at as original_sale_date, s.net_amount as original_sale_net,
-               u.username as cashier_name
+        SELECT sr.*,
+    c.name as customer_name, c.business_name as customer_business, c.phone as customer_phone, c.mobile as customer_mobile, c.address as customer_address, c.balance as current_customer_balance,
+    s.invoice_no as original_invoice_no, s.created_at as original_sale_date, s.net_amount as original_sale_net,
+    u.username as cashier_name
         FROM sale_returns sr
         LEFT JOIN customers c ON sr.customer_id = c.id
         LEFT JOIN sales s ON sr.sale_id = s.id
@@ -5139,7 +5140,7 @@ app.get('/api/sales/returns/:id', (req, res) => {
             LEFT JOIN packaging_types pt ON sri.packaging_type_id = pt.id
             LEFT JOIN units u ON pv.base_unit_id = u.id
             WHERE sri.sale_return_id = ?
-        `;
+    `;
 
         db.all(itemsQuery, [retRow.id], (err, items) => {
             if (err) return res.status(500).json({ error: err.message });
@@ -5155,7 +5156,7 @@ app.get('/api/sales/returns/:id', (req, res) => {
                     settings.forEach(s => { shopData[s.key] = s.value; });
                 }
 
-                const cn_number = `CN-${String(retRow.id).padStart(5, '0')}`;
+                const cn_number = `CN - ${String(retRow.id).padStart(5, '0')} `;
                 res.json({
                     ...retRow,
                     cn_number,
@@ -5171,10 +5172,10 @@ app.get('/api/sales/returns/:id', (req, res) => {
 app.get('/api/sales/returns/:id/pdf', (req, res) => {
     const { id } = req.params;
     const query = `
-        SELECT sr.*, 
-               c.name as customer_name, c.business_name as customer_business, c.phone as customer_phone, c.mobile as customer_mobile, c.address as customer_address, c.balance as current_customer_balance,
-               s.invoice_no as original_invoice_no, s.created_at as original_sale_date,
-               u.username as cashier_name
+        SELECT sr.*,
+    c.name as customer_name, c.business_name as customer_business, c.phone as customer_phone, c.mobile as customer_mobile, c.address as customer_address, c.balance as current_customer_balance,
+    s.invoice_no as original_invoice_no, s.created_at as original_sale_date,
+    u.username as cashier_name
         FROM sale_returns sr
         LEFT JOIN customers c ON sr.customer_id = c.id
         LEFT JOIN sales s ON sr.sale_id = s.id
@@ -5193,7 +5194,7 @@ app.get('/api/sales/returns/:id/pdf', (req, res) => {
             LEFT JOIN packaging_types pt ON sri.packaging_type_id = pt.id
             LEFT JOIN units u ON pv.base_unit_id = u.id
             WHERE sri.sale_return_id = ?
-        `;
+    `;
 
         db.all(itemsQuery, [retRow.id], (err, items) => {
             if (err) return res.status(500).send('Error loading return items');
@@ -5219,11 +5220,11 @@ app.get('/api/sales/returns/:id/pdf', (req, res) => {
                 };
 
                 const pdfBuf = reminderService.generateCreditNotePdf(shopData, retRow, items || [], customer, originalSale);
-                const cnNumber = `CN-${String(retRow.id).padStart(5, '0')}`;
+                const cnNumber = `CN - ${String(retRow.id).padStart(5, '0')} `;
                 const safeName = (customer.name || 'Customer').replace(/[^a-zA-Z0-9_-]/g, '_');
 
                 res.setHeader('Content-Type', 'application/pdf');
-                res.setHeader('Content-Disposition', `attachment; filename="Credit_Note_${cnNumber}_${safeName}.pdf"`);
+                res.setHeader('Content-Disposition', `attachment; filename = "Credit_Note_${cnNumber}_${safeName}.pdf"`);
                 res.setHeader('Content-Length', pdfBuf.length);
                 res.send(pdfBuf);
             });
@@ -5247,15 +5248,15 @@ app.post('/api/sales/returns/:id/send-whatsapp', authenticateToken, async (req, 
             LEFT JOIN customers c ON sr.customer_id = c.id 
             LEFT JOIN sales s ON sr.sale_id = s.id 
             WHERE sr.id = ?
-        `, [id], (qErr, row) => {
+    `, [id], (qErr, row) => {
             const rawPhone = phone || (row ? (row.phone || row.mobile) : '');
             let cleanPhone = String(rawPhone || '').replace(/[^0-9]/g, '');
             if (cleanPhone.startsWith('0')) cleanPhone = '92' + cleanPhone.substring(1);
             else if (!cleanPhone.startsWith('92') && cleanPhone.length === 10) cleanPhone = '92' + cleanPhone;
 
-            const cnNumber = `CN-${String(id).padStart(5, '0')}`;
+            const cnNumber = `CN - ${String(id).padStart(5, '0')} `;
             const refundAmt = row ? Number(row.total_refund).toLocaleString() : '0';
-            const defaultText = encodeURIComponent(`السلام علیکم ${row?.name || 'محترم گاہک'} صاحب،\nآپ کا کریڈٹ نوٹ #${cnNumber} مبلغ Rs. ${refundAmt} (بابت بل #${row?.invoice_no || ''}) جاری کر دیا گیا ہے۔\nشکریہ!\nHilal Wholesaler Shop`);
+            const defaultText = encodeURIComponent(`السلام علیکم ${row?.name || 'محترم گاہک'} صاحب،\nآپ کا کریڈٹ نوٹ #${cnNumber} مبلغ Rs.${refundAmt} (بابت بل #${row?.invoice_no || ''}) جاری کر دیا گیا ہے۔\nشکریہ!\nHilal Wholesaler Shop`);
             const waLink = cleanPhone ? `https://wa.me/${cleanPhone}?text=${defaultText}` : null;
 
             res.status(400).json({

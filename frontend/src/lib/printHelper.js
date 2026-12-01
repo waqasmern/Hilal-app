@@ -419,6 +419,121 @@ export async function generateA4PdfBase64(element) {
 }
 
 /**
+ * Print an A4 HTML DOM element (such as #printable-invoice-a4 containing .a4-sheet pages)
+ * directly to the selected A4 printer with 100% pixel-identical typography, colors, barcode,
+ * and layout matching PDF (A4) and Open in Chrome.
+ * @param {HTMLElement} element - The DOM node containing the A4 invoice
+ * @param {Object} options - { silent: boolean, printerName: string, title?: string }
+ * @returns {Promise<boolean>}
+ */
+export async function printA4DomElement(element, options = {}) {
+    if (!element) return false;
+    try {
+        const html2canvasModule = await import('html2canvas-pro');
+        const html2canvas = html2canvasModule.default || html2canvasModule;
+
+        const sheetElements = element.querySelectorAll ? element.querySelectorAll('.a4-sheet') : [];
+        const pageImages = [];
+
+        if (sheetElements && sheetElements.length > 0) {
+            for (let i = 0; i < sheetElements.length; i++) {
+                const canvas = await html2canvas(sheetElements[i], {
+                    scale: 2,
+                    useCORS: true,
+                    logging: false,
+                    backgroundColor: '#ffffff'
+                });
+                pageImages.push(canvas.toDataURL('image/jpeg', 0.96));
+            }
+        } else {
+            const canvas = await html2canvas(element, {
+                scale: 2,
+                useCORS: true,
+                logging: false,
+                backgroundColor: '#ffffff'
+            });
+            pageImages.push(canvas.toDataURL('image/jpeg', 0.96));
+        }
+
+        if (pageImages.length === 0) return false;
+
+        const pagesHtml = pageImages.map(src => `
+            <div class="a4-print-page">
+                <img src="${src}" alt="A4 Invoice Page" />
+            </div>
+        `).join('');
+
+        const docHtml = `<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <title>${options.title || 'Wholesale A4 Invoice'}</title>
+    <style>
+        @page {
+            size: A4 portrait;
+            margin: 0;
+        }
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        html, body {
+            width: 210mm;
+            background: #ffffff;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+        }
+        .a4-print-page {
+            width: 210mm;
+            min-height: 297mm;
+            padding: 8mm;
+            background: #ffffff;
+            display: flex;
+            justify-content: center;
+            align-items: flex-start;
+            page-break-after: always;
+            break-after: page;
+        }
+        .a4-print-page:last-child {
+            page-break-after: auto;
+            break-after: auto;
+        }
+        .a4-print-page img {
+            width: 194mm;
+            max-width: 100%;
+            height: auto;
+            max-height: 281mm;
+            object-fit: contain;
+            display: block;
+        }
+    </style>
+</head>
+<body>
+    ${pagesHtml}
+    <script>
+        window.onload = function() {
+            setTimeout(function() {
+                window.print();
+                window.close();
+            }, 150);
+        };
+    </script>
+</body>
+</html>`;
+
+        return await triggerPrintHtml(docHtml, {
+            silent: options.silent,
+            printerName: options.printerName,
+            format: 'a4'
+        });
+    } catch (err) {
+        console.error('[printHelper] printA4DomElement failed:', err);
+        return false;
+    }
+}
+
+/**
  * Format the WhatsApp Sale Bill Message using customizable template from settings.
  * Supports variables: {customer_name}, {shop_name}, {invoice_no}, {net_amount}, {total_amount}, {paid_amount}, {due_amount}, {remaining_balance}
  */

@@ -2,6 +2,7 @@ const { app, BrowserWindow, protocol, ipcMain, dialog, shell } = require('electr
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 
 if (app && app.commandLine) {
   app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
@@ -294,33 +295,51 @@ ipcMain.handle('print-html', async (event, html, printerNameOrOptions) => {
       }
     }, 30000);
 
-    const base64Html = Buffer.from(html, 'utf8').toString('base64');
-    const dataUri = `data:text/html;base64,${base64Html}`;
+    let tempHtmlFile = null;
+    const cleanupTempHtml = () => {
+      if (tempHtmlFile) {
+        try { fs.unlinkSync(tempHtmlFile); } catch (_) { }
+        tempHtmlFile = null;
+      }
+    };
 
     const doPrint = async () => {
       if (win.isDestroyed()) {
         clearTimeout(safetyTimer);
+        cleanupTempHtml();
         if (!resolved) { resolved = true; resolve(false); }
         return;
       }
 
       try {
-        // Wait for embedded base64 font decoding (safety 120ms check)
+        // Wait for fonts and all images (e.g. exact A4 captured sheets) to finish decoding
         await win.webContents.executeJavaScript(`
           Promise.race([
-            document.fonts ? document.fonts.ready : Promise.resolve(),
-            new Promise(resolve => setTimeout(resolve, 120))
+            Promise.all([
+              document.fonts ? document.fonts.ready : Promise.resolve(),
+              Promise.all(Array.from(document.images || []).map(img => {
+                if (img.complete && img.naturalWidth > 0) {
+                  return img.decode ? img.decode().catch(() => true) : Promise.resolve(true);
+                }
+                return new Promise(res => {
+                  img.onload = () => res(true);
+                  img.onerror = () => res(true);
+                });
+              }))
+            ]),
+            new Promise(resolve => setTimeout(resolve, 1200))
           ]).then(() => true).catch(() => false)
         `);
       } catch (e) {
-        console.warn('[main.js print-html] Font load check skipped:', e);
+        console.warn('[main.js print-html] Font/image load check skipped:', e);
       }
 
-      // Fast layout paint check (15ms stabilization)
-      await new Promise(r => setTimeout(r, 15));
+      // Fast layout paint check (30ms stabilization)
+      await new Promise(r => setTimeout(r, 30));
 
       if (win.isDestroyed()) {
         clearTimeout(safetyTimer);
+        cleanupTempHtml();
         if (!resolved) { resolved = true; resolve(false); }
         return;
       }
@@ -346,6 +365,7 @@ ipcMain.handle('print-html', async (event, html, printerNameOrOptions) => {
       try {
         win.webContents.print(printOptions, (success, errorType) => {
           clearTimeout(safetyTimer);
+          cleanupTempHtml();
           console.log('[main.js print-html] Print callback. Success:', success, 'Error:', errorType);
 
           // Clear window by loading about:blank to keep it pre-warmed for next print
@@ -360,6 +380,7 @@ ipcMain.handle('print-html', async (event, html, printerNameOrOptions) => {
         });
       } catch (printErr) {
         clearTimeout(safetyTimer);
+        cleanupTempHtml();
         console.error('[main.js print-html] print() invocation error:', printErr);
         if (!resolved) {
           resolved = true;
@@ -369,7 +390,32 @@ ipcMain.handle('print-html', async (event, html, printerNameOrOptions) => {
     };
 
     win.webContents.once('did-finish-load', doPrint);
-    win.loadURL(dataUri);
+
+    if (html.length > 200000) {
+      try {
+        tempHtmlFile = path.join(os.tmpdir(), `hilal_print_${Date.now()}_${Math.floor(Math.random() * 10000)}.html`);
+        fs.writeFileSync(tempHtmlFile, html, 'utf8');
+        win.loadFile(tempHtmlFile).catch((loadErr) => {
+          console.error('[main.js print-html] loadFile error:', loadErr);
+          clearTimeout(safetyTimer);
+          cleanupTempHtml();
+          if (!resolved) { resolved = true; resolve(false); }
+        });
+      } catch (writeErr) {
+        console.error('[main.js print-html] temp file write error:', writeErr);
+        clearTimeout(safetyTimer);
+        cleanupTempHtml();
+        if (!resolved) { resolved = true; resolve(false); }
+      }
+    } else {
+      const base64Html = Buffer.from(html, 'utf8').toString('base64');
+      const dataUri = `data:text/html;base64,${base64Html}`;
+      win.loadURL(dataUri).catch((loadErr) => {
+        console.error('[main.js print-html] loadURL error:', loadErr);
+        clearTimeout(safetyTimer);
+        if (!resolved) { resolved = true; resolve(false); }
+      });
+    }
   });
 });
 

@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import {
     IconPrinter, IconWhatsApp, IconDownload, IconReceipt, IconClose, IconSpinner, IconExternalLink
 } from './Icons';
-import { triggerPrintHtml, generateWholesaleInvoiceA4Html, generateThermalReceiptHtml, downloadAndOpenPdf, generateA4PdfBase64, generateA4PdfWithThumbnail } from '../../lib/printHelper';
+import { triggerPrintHtml, generateWholesaleInvoiceA4Html, generateThermalReceiptHtml, downloadAndOpenPdf, generateA4PdfBase64, generateA4PdfWithThumbnail, printA4DomElement } from '../../lib/printHelper';
 import { generateCode39Svg } from '../../lib/barcodeGenerator';
 
 export function parseDate(dateInput) {
@@ -77,6 +77,7 @@ export default function WholesaleA4InvoiceModal({
     const [internalDownloadingPdf, setInternalDownloadingPdf] = useState(false);
     const [openingInChrome, setOpeningInChrome] = useState(false);
     const [sendingWaInternal, setSendingWaInternal] = useState(false);
+    const [printingA4, setPrintingA4] = useState(false);
 
     // Send exact A4 bill as high-res PDF with document thumbnail to WhatsApp
     const handleSendWhatsAppInternal = async () => {
@@ -177,16 +178,33 @@ export default function WholesaleA4InvoiceModal({
         items.slice(i * ITEMS_PER_PAGE, (i + 1) * ITEMS_PER_PAGE)
     );
 
-    // Intelligent Print Handler
+    // Intelligent Print Handler — prints the exact live A4 DOM (identical to PDF (A4) & Open in Chrome)
     const handlePrint = async () => {
+        const a4Printer = (settings?.selected_a4_printer || '').trim();
+        const targetPrinter = a4Printer && a4Printer !== 'same_as_thermal' ? a4Printer : '';
+        const isSilent = settings?.silent_print === 'true' && targetPrinter !== 'os_dialog';
+
+        const element = typeof document !== 'undefined' ? document.getElementById(elemId) : null;
+        if (element) {
+            setPrintingA4(true);
+            try {
+                const printed = await printA4DomElement(element, {
+                    silent: isSilent,
+                    printerName: targetPrinter !== 'os_dialog' ? targetPrinter : '',
+                    title: `Invoice_${invoice.invoice_no || invoice.id}`
+                });
+                if (printed) return;
+            } catch (err) {
+                console.warn('[WholesaleA4InvoiceModal] Exact DOM print failed, falling back:', err);
+            } finally {
+                setPrintingA4(false);
+            }
+        }
+
         if (onPrintA4) {
             onPrintA4();
             return;
         }
-
-        const a4Printer = (settings?.selected_a4_printer || '').trim();
-        const targetPrinter = a4Printer && a4Printer !== 'same_as_thermal' ? a4Printer : '';
-        const isSilent = settings?.silent_print === 'true' && targetPrinter !== 'os_dialog';
 
         const htmlContent = generateWholesaleInvoiceA4Html(
             invoice,
@@ -286,12 +304,22 @@ export default function WholesaleA4InvoiceModal({
                         <button
                             type="button"
                             onClick={handlePrint}
+                            disabled={printingA4}
                             style={{ backgroundColor: '#000000', color: '#ffffff', border: '1px solid #000000' }}
-                            className="btn-black !bg-black !text-white px-2.5 sm:px-3 py-1.5 rounded-xl font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 hover:opacity-90 active:scale-95 transition-all cursor-pointer text-center"
-                            title="Print standard A4 Wholesale Invoice"
+                            className="btn-black !bg-black !text-white px-2.5 sm:px-3 py-1.5 rounded-xl font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 hover:opacity-90 active:scale-95 transition-all cursor-pointer disabled:opacity-50 text-center"
+                            title="Print exact A4 Wholesale Invoice to selected A4 printer"
                         >
-                            <IconPrinter className="w-3.5 h-3.5 text-white shrink-0" />
-                            <span className="truncate">Print A4 Bill</span>
+                            {printingA4 ? (
+                                <>
+                                    <IconSpinner className="w-3.5 h-3.5 text-white shrink-0" />
+                                    <span className="truncate">Printing...</span>
+                                </>
+                            ) : (
+                                <>
+                                    <IconPrinter className="w-3.5 h-3.5 text-white shrink-0" />
+                                    <span className="truncate">Print A4 Bill</span>
+                                </>
+                            )}
                         </button>
 
                         <button

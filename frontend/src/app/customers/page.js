@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useDispatch, useSelector } from 'react-redux';
 import { setCustomer } from '../../store';
@@ -8,6 +8,7 @@ import ThermalReceipt from '../components/ThermalReceipt';
 import WholesaleA4InvoiceModal from '../components/WholesaleA4InvoiceModal';
 import CreditNoteModal from '../components/CreditNoteModal';
 import { triggerPrintHtml, generateThermalReceiptHtml, generateWholesaleInvoiceA4Html, truncateItemName, formatPackShort, generateA4PdfBase64, generateA4PdfWithThumbnail, formatSaleBillWhatsAppMessage } from '../../lib/printHelper';
+import { playBarcodeBeep } from '../../lib/barcodeGenerator';
 import { apiUrl } from '../../lib/api';
 import {
     IconCustomers, IconPlus, IconSearch, IconWarning, IconCheck,
@@ -1219,7 +1220,8 @@ export default function CustomersPage() {
             setSaleDetailLoading(true);
             setSaleDetailModalOpen(true);
             try {
-                const res = await fetch(apiUrl(`/api/sales/${saleId}`));
+                const cleanId = String(saleId || '').trim().replace(/^\*+|\*+$/g, '').trim();
+                const res = await fetch(apiUrl(`/api/sales/${encodeURIComponent(cleanId)}`));
                 if (res.ok) {
                     const data = await res.json();
                     setSelectedSaleDetail(data);
@@ -1230,6 +1232,94 @@ export default function CustomersPage() {
                 setSaleDetailLoading(false);
             }
         };
+
+        // Barcode Scanner / Direct Invoice Lookup on Customers Page
+        // Finds any sale by barcode/invoice #, opens its A4 bill, and automatically opens the customer's ledger
+        const handleBarcodeInvoiceScan = async (rawCode) => {
+            const cleanCode = String(rawCode || '').trim().replace(/^\*+|\*+$/g, '').trim();
+            if (!cleanCode) return false;
+            try {
+                const res = await fetch(apiUrl(`/api/sales/${encodeURIComponent(cleanCode)}`));
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data && data.id) {
+                        playBarcodeBeep();
+                        setSelectedSaleDetail(data);
+                        setSaleDetailModalOpen(true);
+                        if (data.customer_id) {
+                            setLedgerModalOpen(true);
+                            setActiveLedgerTab('sales');
+                            fetchCustomerLedgerData(data.customer_id);
+                        }
+                        return true;
+                    }
+                }
+                showAlert(`No sale bill found for barcode / invoice "${cleanCode}".`, 'warning', 'Invoice Not Found');
+            } catch (err) {
+                console.error('Failed to look up scanned invoice:', err);
+                showAlert('Failed to look up scanned invoice.', 'error', 'Scan Error');
+            }
+            return false;
+        };
+
+        // Auto-open Customer Ledger & Specific Bill when navigated from Sales page (?customerId=...&saleId=...&invoice=...)
+        useEffect(() => {
+            if (typeof window === 'undefined') return;
+            const params = new URLSearchParams(window.location.search);
+            const targetCustomerId = params.get('customerId');
+            const targetSaleId = params.get('saleId');
+            const targetInvoice = params.get('invoice');
+
+            if (targetCustomerId || targetSaleId || targetInvoice) {
+                if (targetCustomerId) {
+                    setLedgerModalOpen(true);
+                    setActiveLedgerTab('sales');
+                    fetchCustomerLedgerData(targetCustomerId);
+                }
+                if (targetSaleId || targetInvoice) {
+                    handleViewSaleBill(targetSaleId || targetInvoice);
+                }
+                try {
+                    window.history.replaceState({}, '', '/customers');
+                } catch (_) { }
+            }
+        }, []);
+
+        // Global Hands-Free USB/Wireless Barcode Scanner Listener on Customers Page
+        const barcodeScanBufferRef = useRef('');
+        const barcodeScanLastTimeRef = useRef(0);
+        const barcodeScanHandlerRef = useRef(handleBarcodeInvoiceScan);
+        barcodeScanHandlerRef.current = handleBarcodeInvoiceScan;
+
+        useEffect(() => {
+            const onKeyDown = (e) => {
+                const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+                const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable;
+                if (isEditable) return;
+
+                const now = Date.now();
+                if (e.key === 'Enter') {
+                    const scanned = barcodeScanBufferRef.current.trim();
+                    barcodeScanBufferRef.current = '';
+                    if (scanned.length >= 3 && (now - barcodeScanLastTimeRef.current) < 300) {
+                        e.preventDefault();
+                        barcodeScanHandlerRef.current(scanned);
+                    }
+                    return;
+                }
+
+                if (e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+                    if (now - barcodeScanLastTimeRef.current > 120) {
+                        barcodeScanBufferRef.current = '';
+                    }
+                    barcodeScanBufferRef.current += e.key;
+                    barcodeScanLastTimeRef.current = now;
+                }
+            };
+
+            window.addEventListener('keydown', onKeyDown);
+            return () => window.removeEventListener('keydown', onKeyDown);
+        }, []);
 
         // Open Dedicated 80mm Thermal Receipt Slip for a Sale Bill
         const handleOpenThermalSlip = async (saleOrId) => {
@@ -1646,11 +1736,27 @@ export default function CustomersPage() {
                                 <IconSearch className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                                 <input
                                     type="text"
-                                    placeholder="Search by customer name, shop, phone..."
+                                    placeholder="Search customer, phone, or scan bill barcode (INV-07)..."
                                     value={searchQuery}
                                     onChange={(e) => {
                                         setSearchQuery(e.target.value);
                                         setCurrentPage(1);
+                                    }}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                            const q = searchQuery.trim().replace(/^\*+|\*+$/g, '').trim();
+                                            const prefix = (settings?.invoice_prefix || 'INV-').trim().toUpperCase();
+                                            const looksLikeInvoice = q.length >= 2 && (
+                                                q.toUpperCase().startsWith('INV-') ||
+                                                (prefix && q.toUpperCase().startsWith(prefix)) ||
+                                                /^[A-Z]+-\d+/i.test(q)
+                                            );
+                                            if (looksLikeInvoice) {
+                                                e.preventDefault();
+                                                handleBarcodeInvoiceScan(q);
+                                                setSearchQuery('');
+                                            }
+                                        }
                                     }}
                                     className="w-full pl-9 pr-8 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-medium text-gray-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B3B7B]/20 transition-all"
                                 />

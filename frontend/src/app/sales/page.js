@@ -37,6 +37,7 @@ import ThermalReceipt from '../components/ThermalReceipt';
 import WholesaleA4InvoiceModal from '../components/WholesaleA4InvoiceModal';
 import CreditNoteModal from '../components/CreditNoteModal';
 import { triggerPrintHtml, generateThermalReceiptHtml, generateThermalReturnReceiptHtml, generateWholesaleInvoiceA4Html, truncateItemName, formatPackShort, downloadAndOpenPdf, generateA4PdfBase64, generateA4PdfWithThumbnail, formatSaleBillWhatsAppMessage } from '../../lib/printHelper';
+import { playBarcodeBeep } from '../../lib/barcodeGenerator';
 import { apiUrl } from '../../lib/api';
 
 function getPageNumbers(current, total) {
@@ -296,7 +297,8 @@ export default function SalesHistoryPage() {
                 showAlert('Notice', 'No invoice number is linked to this payment.', 'info');
                 return null;
             }
-            const res = await fetch(apiUrl(`/api/sales/${encodeURIComponent(String(id).trim())}`));
+            const cleanId = String(id).trim().replace(/^\*+|\*+$/g, '').trim();
+            const res = await fetch(apiUrl(`/api/sales/${encodeURIComponent(cleanId)}`));
             if (res.ok) {
                 const data = await res.json();
                 if (data && data.id) {
@@ -304,16 +306,88 @@ export default function SalesHistoryPage() {
                     if (openModal) setInvoiceModalOpen(true);
                     return data;
                 } else {
-                    showAlert('Notice', `Invoice #${id} was not found.`, 'warning');
+                    showAlert('Notice', `Invoice #${cleanId} was not found.`, 'warning');
                 }
             } else {
-                showAlert('Error', `Could not load invoice #${id}.`, 'error');
+                showAlert('Error', `Could not load invoice #${cleanId}.`, 'error');
             }
         } catch (err) {
             showAlert('Fetch Error', 'Failed to retrieve invoice details.', 'error');
         }
         return null;
     };
+
+    // Navigate directly to Customers page with that customer's ledger & bill opened
+    const navigateToCustomerBill = (e, customerId, saleId = null, invoiceNo = null) => {
+        if (e) e.stopPropagation();
+        if (!customerId) return;
+        const params = new URLSearchParams();
+        params.set('customerId', String(customerId));
+        if (saleId) params.set('saleId', String(saleId));
+        if (invoiceNo) params.set('invoice', String(invoiceNo));
+        router.push(`/customers?${params.toString()}`);
+    };
+
+    // Barcode Scanner / Direct Invoice Lookup (works across ALL dates regardless of active filter)
+    const handleBarcodeInvoiceScan = async (rawCode) => {
+        const cleanCode = String(rawCode || '').trim().replace(/^\*+|\*+$/g, '').trim();
+        if (!cleanCode) return false;
+        try {
+            const res = await fetch(apiUrl(`/api/sales/${encodeURIComponent(cleanCode)}`));
+            if (res.ok) {
+                const data = await res.json();
+                if (data && data.id) {
+                    playBarcodeBeep();
+                    setSelectedSale(data);
+                    setInvoiceModalOpen(true);
+                    setDateFilter('all');
+                    setSearchQuery(data.invoice_no || cleanCode);
+                    setCurrentPage(1);
+                    return true;
+                }
+            }
+            showAlert('Invoice Not Found', `No sale bill found for barcode / invoice "${cleanCode}".`, 'warning');
+        } catch (err) {
+            showAlert('Scan Error', 'Failed to look up scanned invoice.', 'error');
+        }
+        return false;
+    };
+
+    // Global Hands-Free USB/Wireless Barcode Scanner Listener on Sales Page
+    const barcodeScanBufferRef = useRef('');
+    const barcodeScanLastTimeRef = useRef(0);
+    const barcodeScanHandlerRef = useRef(handleBarcodeInvoiceScan);
+    barcodeScanHandlerRef.current = handleBarcodeInvoiceScan;
+
+    useEffect(() => {
+        const onKeyDown = (e) => {
+            const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+            const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable;
+            if (isEditable) return;
+
+            const now = Date.now();
+            if (e.key === 'Enter') {
+                const scanned = barcodeScanBufferRef.current.trim();
+                barcodeScanBufferRef.current = '';
+                if (scanned.length >= 3 && (now - barcodeScanLastTimeRef.current) < 300) {
+                    e.preventDefault();
+                    barcodeScanHandlerRef.current(scanned);
+                }
+                return;
+            }
+
+            if (e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+                if (now - barcodeScanLastTimeRef.current > 120) {
+                    barcodeScanBufferRef.current = '';
+                }
+                barcodeScanBufferRef.current += e.key;
+                barcodeScanLastTimeRef.current = now;
+            }
+        };
+
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, []);
 
     // Helper to safely parse any date string (converting cloud ISO UTC strings or preserving Pakistan local time)
     const parseDate = (dateInput) => {
@@ -1314,7 +1388,13 @@ export default function SalesHistoryPage() {
                                 setSearchQuery(e.target.value);
                                 setCurrentPage(1);
                             }}
-                            placeholder="Search customer, phone, invoice #..."
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter' && searchQuery.trim().length > 0) {
+                                    e.preventDefault();
+                                    handleBarcodeInvoiceScan(searchQuery);
+                                }
+                            }}
+                            placeholder="Search or scan bill barcode (e.g. INV-07)..."
                             className="w-full pl-9 2xl:pl-10 pr-8 py-1.5 2xl:py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs 2xl:text-sm text-gray-900 placeholder:text-gray-400 font-medium outline-none focus:bg-white focus:border-[#0B3B7B] focus:ring-1 focus:ring-[#0B3B7B] transition-all"
                         />
                         {searchQuery && (
@@ -1553,7 +1633,13 @@ export default function SalesHistoryPage() {
                                             </span>
                                         </div>
                                         <div>
-                                            <div className="font-extrabold text-gray-900 text-xs">{r.customer_name || 'Walk-in Customer'}</div>
+                                            <div
+                                                onClick={(e) => r.customer_id && navigateToCustomerBill(e, r.customer_id, r.sale_id, r.original_invoice_no)}
+                                                className={`font-extrabold text-gray-900 text-xs ${r.customer_id ? 'hover:text-[#0B3B7B] hover:underline cursor-pointer transition-colors' : ''}`}
+                                                title={r.customer_id ? 'Click to open customer & bill on Customers page' : undefined}
+                                            >
+                                                {r.customer_name || 'Walk-in Customer'}
+                                            </div>
                                             <div className="text-[10.5px] text-gray-500">
                                                 {r.original_invoice_no ? `Ref: ${r.original_invoice_no}` : 'Walk-in Return (No Invoice)'} • by {r.cashier_name || 'admin'}
                                             </div>
@@ -1626,7 +1712,11 @@ export default function SalesHistoryPage() {
                                         {/* Customer Info & Original Bill Ref */}
                                         <div className="flex items-start justify-between gap-2">
                                             <div>
-                                                <div className="font-bold text-gray-900 text-xs">
+                                                <div
+                                                    onClick={(e) => p.customer_id && navigateToCustomerBill(e, p.customer_id, p.original_sale_id, p.reference_no)}
+                                                    className={`font-bold text-gray-900 text-xs ${p.customer_id ? 'hover:text-[#0B3B7B] hover:underline cursor-pointer transition-colors' : ''}`}
+                                                    title={p.customer_id ? 'Click to open customer & bill on Customers page' : undefined}
+                                                >
                                                     {p.customer_name || 'Customer'}
                                                 </div>
                                                 {p.customer_business && (
@@ -1750,7 +1840,11 @@ export default function SalesHistoryPage() {
                                     {/* Customer & Cashier Info */}
                                     <div className="flex items-start justify-between gap-2">
                                         <div>
-                                            <div className="font-extrabold text-gray-900 text-xs">
+                                            <div
+                                                onClick={(e) => s.customer_id && navigateToCustomerBill(e, s.customer_id, s.id, s.invoice_no)}
+                                                className={`font-extrabold text-gray-900 text-xs ${s.customer_id ? 'hover:text-[#0B3B7B] hover:underline cursor-pointer transition-colors' : ''}`}
+                                                title={s.customer_id ? 'Click to open customer & bill on Customers page' : undefined}
+                                            >
                                                 {s.customer_name || 'Walk-in Customer'}
                                             </div>
                                             {s.customer_business && (
@@ -1908,7 +2002,11 @@ export default function SalesHistoryPage() {
 
                                                 {/* 2. Customer & Ref */}
                                                 <td className="py-3 2xl:py-3.5 px-3.5 2xl:px-4 border-y border-rose-200/90 bg-rose-50/70 group-hover:bg-rose-100/60 transition-colors">
-                                                    <div className="font-extrabold text-gray-900 text-xs 2xl:text-sm truncate">
+                                                    <div
+                                                        onClick={(e) => r.customer_id && navigateToCustomerBill(e, r.customer_id, r.sale_id, r.original_invoice_no)}
+                                                        className={`font-extrabold text-gray-900 text-xs 2xl:text-sm truncate ${r.customer_id ? 'hover:text-[#0B3B7B] hover:underline cursor-pointer transition-colors' : ''}`}
+                                                        title={r.customer_id ? `Open ${r.customer_name || 'Customer'} & bill on Customers page` : (r.customer_name || 'Walk-in Customer')}
+                                                    >
                                                         {r.customer_name || 'Walk-in Customer'}
                                                     </div>
                                                     <div className="text-[10px] 2xl:text-xs text-gray-600 font-medium flex items-center gap-1.5 flex-wrap mt-0.5">
@@ -2018,7 +2116,11 @@ export default function SalesHistoryPage() {
 
                                                 {/* 2. Customer & Settling Bill */}
                                                 <td className="py-3 2xl:py-3.5 px-3.5 2xl:px-4 border-y border-emerald-300/90 bg-emerald-50/80 group-hover:bg-emerald-100/80 transition-colors">
-                                                    <div className="font-extrabold text-gray-900 text-xs 2xl:text-sm break-words line-clamp-1 2xl:line-clamp-none" title={p.customer_name || 'Customer'}>
+                                                    <div
+                                                        onClick={(e) => p.customer_id && navigateToCustomerBill(e, p.customer_id, p.original_sale_id, p.reference_no)}
+                                                        className={`font-extrabold text-gray-900 text-xs 2xl:text-sm break-words line-clamp-1 2xl:line-clamp-none ${p.customer_id ? 'hover:text-[#0B3B7B] hover:underline cursor-pointer transition-colors' : ''}`}
+                                                        title={p.customer_id ? `Open ${p.customer_name || 'Customer'} & bill on Customers page` : (p.customer_name || 'Customer')}
+                                                    >
                                                         {p.customer_name || 'Customer'}
                                                     </div>
                                                     {p.customer_business && (
@@ -2158,7 +2260,11 @@ export default function SalesHistoryPage() {
 
                                             {/* 2. Customer & Shop */}
                                             <td className={`py-3 2xl:py-3.5 px-3.5 2xl:px-4 border-y ${rowCellBg} transition-colors`}>
-                                                <div className="font-extrabold text-gray-900 text-xs 2xl:text-sm break-words line-clamp-1 2xl:line-clamp-none" title={s.customer_name || 'Walk-in Customer'}>
+                                                <div
+                                                    onClick={(e) => s.customer_id && navigateToCustomerBill(e, s.customer_id, s.id, s.invoice_no)}
+                                                    className={`font-extrabold text-gray-900 text-xs 2xl:text-sm break-words line-clamp-1 2xl:line-clamp-none ${s.customer_id ? 'hover:text-[#0B3B7B] hover:underline cursor-pointer transition-colors' : ''}`}
+                                                    title={s.customer_id ? `Open ${s.customer_name || 'Customer'} & bill ${s.invoice_no || ''} on Customers page` : (s.customer_name || 'Walk-in Customer')}
+                                                >
                                                     {s.customer_name || 'Walk-in Customer'}
                                                 </div>
                                                 {s.customer_business && (
