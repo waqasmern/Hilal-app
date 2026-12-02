@@ -224,17 +224,17 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
     const shopEmail = (shopDetails.shopEmail || '').trim();
 
     let shopY = y - 6;
-    textRight(559, shopY, shopTitle, '/F2', 12, 0.08, 0.08, 0.08);
-    shopY -= 14;
-    textRight(559, shopY, shopAddr, '/F1', 9.5, 0.3, 0.3, 0.3);
-    shopY -= 13;
+    textRight(559, shopY, shopTitle, '/F2', 15, 0.08, 0.08, 0.08);
+    shopY -= 17;
+    textRight(559, shopY, shopAddr, '/F1', 11, 0.25, 0.25, 0.25);
+    shopY -= 14.5;
     if (shopPh) {
-        textRight(559, shopY, shopPh, '/F1', 9.5, 0.3, 0.3, 0.3);
-        shopY -= 13;
+        textRight(559, shopY, shopPh, '/F1', 11, 0.25, 0.25, 0.25);
+        shopY -= 14.5;
     }
     if (shopEmail) {
-        textRight(559, shopY, shopEmail, '/F1', 9.5, 0.3, 0.3, 0.3);
-        shopY -= 13;
+        textRight(559, shopY, shopEmail, '/F1', 11, 0.25, 0.25, 0.25);
+        shopY -= 14.5;
     }
     // 2. LOWER HEADER ROW: LEFT = CUSTOMER "To" BLOCK | RIGHT = "Statement of Accounts" + DATE RANGE
     const customerName = (customer.name || 'Customer').trim();
@@ -242,55 +242,55 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
     const cleanPhone = (customer.mobile && String(customer.mobile).trim()) || (customer.phone && String(customer.phone).trim()) || '';
     const cleanAddress = (customer.address && String(customer.address).trim()) || 'Timergara';
 
-    const rowTopY = Math.min(shopY - 12, y - 66);
+    const rowTopY = Math.min(shopY - 12, y - 72);
 
     // LEFT: "To" -> Business / Customer Name -> Address -> Phone
     let leftY = rowTopY;
-    text(40, leftY, 'To', '/F2', 10, 0.15, 0.15, 0.15);
-    leftY -= 14;
+    text(40, leftY, 'To', '/F2', 11.5, 0.15, 0.15, 0.15);
+    leftY -= 16;
     const mainCustomerTitle = businessName || customerName;
-    text(40, leftY, mainCustomerTitle, '/F2', 10.5, 0.08, 0.08, 0.08);
-    leftY -= 13;
+    text(40, leftY, mainCustomerTitle, '/F2', 13, 0.08, 0.08, 0.08);
+    leftY -= 15;
     if (businessName && customerName && businessName.toLowerCase() !== customerName.toLowerCase()) {
-        text(40, leftY, customerName, '/F2', 9.5, 0.2, 0.2, 0.2);
-        leftY -= 12;
+        text(40, leftY, customerName, '/F2', 11, 0.2, 0.2, 0.2);
+        leftY -= 14;
     }
-    text(40, leftY, cleanAddress, '/F1', 9.5, 0.25, 0.25, 0.25);
-    leftY -= 12;
+    text(40, leftY, cleanAddress, '/F1', 11, 0.25, 0.25, 0.25);
+    leftY -= 14;
     if (cleanPhone) {
-        text(40, leftY, cleanPhone, '/F1', 9, 0.3, 0.3, 0.3);
-        leftY -= 12;
+        text(40, leftY, cleanPhone, '/F1', 10.5, 0.25, 0.25, 0.25);
+        leftY -= 14;
     }
 
     // RIGHT: "Statement of Accounts" with top & bottom horizontal lines framing the date range
     let rightY = rowTopY;
-    textRight(559, rightY, 'Statement of Accounts', '/F2', 16, 0.05, 0.05, 0.05);
+    textRight(559, rightY, 'Statement of Accounts', '/F2', 19, 0.05, 0.05, 0.05);
+    rightY -= 8;
+    drawLine(340, rightY, 559, rightY, 0.1, 1.0);
+    rightY -= 14;
+    textRight(559, rightY, `${rangeFromStr} To ${rangeToStr}`, '/F1', 11, 0.2, 0.2, 0.2);
     rightY -= 7;
-    drawLine(365, rightY, 559, rightY, 0.1, 1.0);
-    rightY -= 12;
-    textRight(559, rightY, `${rangeFromStr} To ${rangeToStr}`, '/F1', 9.5, 0.25, 0.25, 0.25);
-    rightY -= 6;
-    drawLine(365, rightY, 559, rightY, 0.1, 1.0);
+    drawLine(340, rightY, 559, rightY, 0.1, 1.0);
 
-    y = Math.min(leftY - 8, rightY - 16);
+    y = Math.min(leftY - 10, rightY - 18);
 
     // 2. STATEMENT OF ACCOUNT TABLE (Matching the Image)
     // Dark Header Bar
-    const headerH = 18;
+    const headerH = 22;
     drawRect(36, y - headerH, 523, headerH, 0.22, 0.22, 0.22); // Charcoal / Dark Gray as in image
 
-    text(42, y - 12, 'Date', '/F2', 8.5, 1, 1, 1);
-    text(112, y - 12, 'Transactions', '/F2', 8.5, 1, 1, 1);
-    text(195, y - 12, 'Details', '/F2', 8.5, 1, 1, 1);
-    textRight(390, y - 12, 'Amount', '/F2', 8.5, 1, 1, 1);
-    textRight(475, y - 12, 'Payments', '/F2', 8.5, 1, 1, 1);
-    textRight(554, y - 12, 'Balance', '/F2', 8.5, 1, 1, 1);
+    text(42, y - 15, 'Date', '/F2', 10.5, 1, 1, 1);
+    text(108, y - 15, 'Transactions', '/F2', 10.5, 1, 1, 1);
+    text(204, y - 15, 'Details', '/F2', 10.5, 1, 1, 1);
+    textRight(395, y - 15, 'Amount', '/F2', 10.5, 1, 1, 1);
+    textRight(475, y - 15, 'Payments', '/F2', 10.5, 1, 1, 1);
+    textRight(554, y - 15, 'Balance', '/F2', 10.5, 1, 1, 1);
 
     y -= headerH;
 
     // Table Rows
     let runningCalc = 0;
-    const maxRows = 34;
+    const maxRows = 26;
     const rowsToRender = (ledgerEntries || []).slice(0, maxRows);
 
     rowsToRender.forEach((row, idx) => {
@@ -299,7 +299,7 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
         if (row.type === 'charge' || row.type === 'opening_balance') runningCalc += amt;
         else if (row.type === 'payment' || (row.type === 'return' && !isCashRefund)) runningCalc -= amt;
 
-        const rowH = 15.5;
+        const rowH = 19.5;
         // Subtle zebra striping
         if (idx % 2 === 1) {
             drawRect(36, y - rowH, 523, rowH, 0.96, 0.96, 0.97);
@@ -329,73 +329,73 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
             }
         }
 
-        const desc = (row.description || (row.type === 'charge' ? `Wholesale Invoice #${row.sale_id || ''}` : '')).substring(0, 32);
+        const desc = (row.description || (row.type === 'charge' ? `Wholesale Invoice #${row.sale_id || ''}` : '')).substring(0, 27);
         const balVal = row.running_balance !== undefined ? row.running_balance : runningCalc;
         const balStr = formatMoney(balVal);
 
-        text(42, y - 11, dateStr, '/F1', 8, 0.25, 0.25, 0.25);
-        text(112, y - 11, transType, '/F1', 8, 0.15, 0.15, 0.15);
-        text(195, y - 11, desc, '/F1', 7.5, 0.35, 0.35, 0.35);
+        text(42, y - 13.5, dateStr, '/F1', 10, 0.2, 0.2, 0.2);
+        text(108, y - 13.5, transType, '/F1', 10, 0.12, 0.12, 0.12);
+        text(204, y - 13.5, desc, '/F1', 9.5, 0.3, 0.3, 0.3);
 
-        textRight(390, y - 11, amountCol, '/F1', 8, 0.15, 0.15, 0.15);
-        textRight(475, y - 11, paymentsCol, '/F1', 8, 0.15, 0.15, 0.15);
-        textRight(554, y - 11, balStr, '/F2', 8, 0.1, 0.1, 0.1);
+        textRight(395, y - 13.5, amountCol, '/F1', 10, 0.12, 0.12, 0.12);
+        textRight(475, y - 13.5, paymentsCol, '/F1', 10, 0.12, 0.12, 0.12);
+        textRight(554, y - 13.5, balStr, '/F2', 10, 0.08, 0.08, 0.08);
 
         drawLine(36, y - rowH, 559, y - rowH, 0.90, 0.3);
         y -= rowH;
     });
 
     if (ledgerEntries.length === 0) {
-        drawRect(36, y - 24, 523, 24, 0.99, 0.99, 0.99);
-        text(210, y - 15, 'No transactions recorded for this account.', '/F1', 8, 0.5, 0.5, 0.5);
-        y -= 24;
+        drawRect(36, y - 28, 523, 28, 0.99, 0.99, 0.99);
+        text(190, y - 18, 'No transactions recorded for this account.', '/F1', 10, 0.5, 0.5, 0.5);
+        y -= 28;
     }
 
     // 3. TOTAL SUMMARY ROW (Matching the Image)
-    const summaryH = 18;
+    const summaryH = 22;
     drawRect(36, y - summaryH, 523, summaryH, 0.95, 0.95, 0.95);
     drawLine(36, y, 559, y, 0.75, 0.8);
     drawLine(36, y - summaryH, 559, y - summaryH, 0.75, 0.8);
 
-    text(42, y - 12, 'Total', '/F2', 8.5, 0.1, 0.1, 0.1);
-    textRight(390, y - 12, formatMoney(totalBilled), '/F2', 8.5, 0.1, 0.1, 0.1);
-    textRight(475, y - 12, formatMoney(totalCreditsApplied), '/F2', 8.5, 0.1, 0.1, 0.1);
-    textRight(554, y - 12, formatMoney(curBal), '/F2', 9, curBal > 0 ? 0.8 : 0.1, curBal > 0 ? 0.1 : 0.5, 0.1);
+    text(42, y - 15, 'Total', '/F2', 11, 0.1, 0.1, 0.1);
+    textRight(395, y - 15, formatMoney(totalBilled), '/F2', 11, 0.1, 0.1, 0.1);
+    textRight(475, y - 15, formatMoney(totalCreditsApplied), '/F2', 11, 0.1, 0.1, 0.1);
+    textRight(554, y - 15, formatMoney(curBal), '/F2', 11.5, curBal > 0 ? 0.8 : 0.1, curBal > 0 ? 0.1 : 0.5, 0.1);
 
-    y -= (summaryH + 12);
+    y -= (summaryH + 14);
 
     // 4. BALANCE IN WORDS
-    text(42, y - 10, 'Balance in Words: ', '/F2', 8.5, 0.35, 0.35, 0.35);
+    text(42, y - 11, 'Balance in Words: ', '/F2', 10.5, 0.3, 0.3, 0.3);
     const wordsText = curBal > 0 ? numberToWords(curBal) : (curBal < 0 ? `${numberToWords(Math.abs(curBal))} (Advance Credit)` : 'Zero Rupees Only (Fully Settled)');
-    text(135, y - 10, wordsText, '/F2', 8.5, 0.1, 0.1, 0.1);
+    text(152, y - 11, wordsText, '/F2', 10.5, 0.1, 0.1, 0.1);
 
-    y -= 20;
+    y -= 24;
 
     // 5. BANK TRANSFER DETAILS (If configured)
     if (Array.isArray(bankAccounts) && bankAccounts.length > 0) {
-        text(42, y - 4, 'BANK TRANSFER / PAYMENT DETAILS:', '/F2', 7.5, 0.2, 0.2, 0.2);
-        y -= 8;
-        const colW = Math.min(168, Math.floor(523 / bankAccounts.length));
-        const bH = 34;
+        text(42, y - 4, 'BANK TRANSFER / PAYMENT DETAILS:', '/F2', 9.5, 0.2, 0.2, 0.2);
+        y -= 10;
+        const colW = Math.min(174, Math.floor(523 / bankAccounts.length));
+        const bH = 44;
         const bY = y;
         bankAccounts.slice(0, 3).forEach((acc, i) => {
             const bx = 36 + (i * colW);
             drawRect(bx, bY - bH, colW - 6, bH, 0.97, 0.98, 0.99);
-            text(bx + 6, bY - 10, acc.bank_name || 'Bank', '/F2', 7.5, 0.1, 0.15, 0.25);
-            if (acc.account_title) text(bx + 6, bY - 18, `Title: ${acc.account_title}`, '/F1', 6.5, 0.35, 0.35, 0.35);
-            text(bx + 6, bY - 26, `A/C: ${acc.account_number || ''}`, '/F2', 7, 0.15, 0.15, 0.15);
-            if (acc.iban) text(bx + 6, bY - 32, `IBAN: ${acc.iban}`, '/F1', 6, 0.4, 0.4, 0.4);
+            text(bx + 6, bY - 12, acc.bank_name || 'Bank', '/F2', 9.5, 0.1, 0.15, 0.25);
+            if (acc.account_title) text(bx + 6, bY - 22, `Title: ${acc.account_title}`, '/F1', 8.5, 0.3, 0.3, 0.3);
+            text(bx + 6, bY - 32, `A/C: ${acc.account_number || ''}`, '/F2', 9, 0.15, 0.15, 0.15);
+            if (acc.iban) text(bx + 6, bY - 41, `IBAN: ${acc.iban}`, '/F1', 8, 0.35, 0.35, 0.35);
         });
-        y -= (bH + 12);
+        y -= (bH + 14);
     }
 
     // 6. FOOTER & SIGN-OFF
     drawLine(36, y, 559, y, 0.85, 0.5);
-    y -= 12;
+    y -= 14;
 
-    text(42, y, 'Note: This is a computer-generated statement of account. Please report discrepancies within 7 days.', '/F1', 7, 0.45, 0.45, 0.45);
-    text(42, y - 10, 'Thank you for your business and partnership!', '/F2', 7.5, 0.2, 0.2, 0.2);
-    text(370, y - 10, 'Authorized Signature & Stamp: ________________', '/F1', 7.5, 0.3, 0.3, 0.3);
+    text(42, y, 'Note: This is a computer-generated statement of account. Please report discrepancies within 7 days.', '/F1', 9, 0.4, 0.4, 0.4);
+    text(42, y - 13, 'Thank you for your business and partnership!', '/F2', 9.5, 0.2, 0.2, 0.2);
+    text(350, y - 13, 'Authorized Signature & Stamp: ______________', '/F1', 9, 0.25, 0.25, 0.25);
 
     const contentLen = Buffer.byteLength(content, 'utf8');
 

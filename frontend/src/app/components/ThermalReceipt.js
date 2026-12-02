@@ -268,16 +268,17 @@ export function ThermalReceiptSlip({
                 </table>
             </div>
 
-            {/* 3. ITEMS TABLE (5 BALANCED COLUMNS, CLEAN NO VERTICAL BORDERS) */}
+            {/* 3. ITEMS TABLE (6 BALANCED COLUMNS WITH # COUNT, CLEAN NO VERTICAL BORDERS) */}
             <div style={{ padding: '3px 0' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', fontSize: '8.5px', borderTop: '1.5px solid #000000', borderBottom: '1.5px solid #000000' }}>
                     <thead>
                         <tr style={{ textTransform: 'uppercase', backgroundColor: '#f3f4f6', borderBottom: '1.5px solid #000000' }}>
-                            <th style={{ textAlign: 'left', width: '37%', padding: '4px 1px 4px 0', fontWeight: '900', color: '#000000', border: 'none' }}>Item</th>
+                            <th style={{ textAlign: 'center', width: '7%', padding: '4px 1px', fontWeight: '900', color: '#000000', border: 'none' }}>#</th>
+                            <th style={{ textAlign: 'left', width: '33%', padding: '4px 1px 4px 1px', fontWeight: '900', color: '#000000', border: 'none' }}>Item</th>
                             <th style={{ textAlign: 'center', width: '14%', padding: '4px 1px', fontWeight: '900', color: '#000000', border: 'none' }}>Qty</th>
-                            <th style={{ textAlign: 'right', width: '16%', padding: '4px 2px', fontWeight: '900', color: '#000000', border: 'none' }}>Rate</th>
-                            <th style={{ textAlign: 'center', width: '13%', padding: '4px 1px', fontWeight: '900', color: '#000000', border: 'none' }}>Disc</th>
-                            <th style={{ textAlign: 'right', width: '20%', padding: '4px 2px 4px 1px', fontWeight: '900', color: '#000000', border: 'none' }}>Net</th>
+                            <th style={{ textAlign: 'right', width: '15%', padding: '4px 2px', fontWeight: '900', color: '#000000', border: 'none' }}>Rate</th>
+                            <th style={{ textAlign: 'center', width: '12%', padding: '4px 1px', fontWeight: '900', color: '#000000', border: 'none' }}>Disc</th>
+                            <th style={{ textAlign: 'right', width: '19%', padding: '4px 2px 4px 1px', fontWeight: '900', color: '#000000', border: 'none' }}>Net</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -296,7 +297,10 @@ export function ThermalReceiptSlip({
 
                             return (
                                 <tr key={idx} style={{ verticalAlign: 'top', borderBottom: '1px solid #000000' }}>
-                                    <td style={{ padding: '3.5px 1px 3.5px 0', textAlign: 'left', border: 'none' }}>
+                                    <td style={{ padding: '3.5px 1px', textAlign: 'center', fontSize: '8.5px', fontWeight: '900', color: '#000000', border: 'none' }}>
+                                        {idx + 1}
+                                    </td>
+                                    <td style={{ padding: '3.5px 1px 3.5px 1px', textAlign: 'left', border: 'none' }}>
                                         <div style={{ fontSize: '10px', fontWeight: '900', lineHeight: 1.2, wordBreak: 'break-word', color: '#000000' }}>
                                             {item.product_name}
                                         </div>

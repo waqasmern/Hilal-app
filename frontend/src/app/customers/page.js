@@ -208,6 +208,7 @@ export default function CustomersPage() {
 
     const [waSending, setWaSending] = useState(false);
     const [downloadingStatement, setDownloadingStatement] = useState(false);
+    const [waCaptureSale, setWaCaptureSale] = useState(null);
     const [creditNoteModalOpen, setCreditNoteModalOpen] = useState(false);
     const [selectedReturnIdForCreditNote, setSelectedReturnIdForCreditNote] = useState(null);
 
@@ -339,21 +340,52 @@ export default function CustomersPage() {
             const headers = { 'Content-Type': 'application/json' };
             if (token && token !== 'null' && token !== 'undefined') headers['Authorization'] = `Bearer ${token}`;
 
+            // Ensure we have full sale details (including items & customer balance) so the A4 PDF matches the Sales page 100%
+            let fullSale = sale;
+            if (!Array.isArray(sale.items) || sale.items.length === 0 || sale.current_customer_balance === undefined) {
+                try {
+                    const detailRes = await fetch(apiUrl(`/api/sales/${encodeURIComponent(String(sale.id))}`));
+                    if (detailRes.ok) {
+                        const detailData = await detailRes.json();
+                        if (detailData && detailData.id) {
+                            fullSale = { ...sale, ...detailData };
+                        }
+                    }
+                } catch (_) { }
+            }
+
             const customMsg = formatSaleBillWhatsAppMessage(settings?.wa_bill_template, {
-                ...sale,
-                customer_name: sale.customer_name || selectedCustomer?.name || 'محترم گاہک'
+                ...fullSale,
+                customer_name: fullSale.customer_name || selectedCustomer?.name || 'محترم گاہک'
             }, settings);
 
             let finalPdfBase64 = pdfBase64;
             let finalThumbnailBase64 = thumbnailBase64;
+
             if (!finalPdfBase64 && typeof document !== 'undefined') {
-                const a4El = document.getElementById('printable-invoice-a4');
-                if (a4El) {
+                // If this exact sale is already open in the visible A4 modal, capture it directly
+                const visibleEl = (saleDetailModalOpen && selectedSaleDetail?.id === fullSale.id)
+                    ? document.getElementById('printable-invoice-a4')
+                    : null;
+
+                if (visibleEl) {
                     try {
-                        const res = await generateA4PdfWithThumbnail(a4El);
-                        finalPdfBase64 = res.pdfBase64;
-                        finalThumbnailBase64 = res.thumbnailBase64;
+                        const capRes = await generateA4PdfWithThumbnail(visibleEl);
+                        finalPdfBase64 = capRes.pdfBase64;
+                        finalThumbnailBase64 = capRes.thumbnailBase64;
                     } catch (_) { }
+                } else {
+                    // Render exact A4 Wholesale Bill off-screen so Invoices & Bills "Send Bill" sends the 100% identical A4 PDF as the Sales page
+                    setWaCaptureSale(fullSale);
+                    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 220))));
+                    const hiddenEl = document.getElementById('printable-invoice-a4-capture');
+                    if (hiddenEl) {
+                        try {
+                            const capRes = await generateA4PdfWithThumbnail(hiddenEl);
+                            finalPdfBase64 = capRes.pdfBase64;
+                            finalThumbnailBase64 = capRes.thumbnailBase64;
+                        } catch (_) { }
+                    }
                 }
             }
 
@@ -361,23 +393,24 @@ export default function CustomersPage() {
                 method: 'POST',
                 headers,
                 body: JSON.stringify({
-                    sale_id: sale.id,
+                    sale_id: fullSale.id,
                     phone: phone,
                     message: customMsg,
-                    custom_sale: sale,
+                    custom_sale: fullSale,
                     pdf_base64: finalPdfBase64,
                     thumbnail_base64: finalThumbnailBase64
                 })
             });
             const data = await res.json();
             if (res.ok) {
-                showAlert(`Invoice #${sale.invoice_no || sale.id} PDF sent successfully to ${sale.customer_name || selectedCustomer?.name || 'Customer'} via WhatsApp!`, 'success', 'WhatsApp Bill Sent');
+                showAlert(`Invoice #${fullSale.invoice_no || fullSale.id} PDF sent successfully to ${fullSale.customer_name || selectedCustomer?.name || 'Customer'} via WhatsApp!`, 'success', 'WhatsApp Bill Sent');
             } else {
                 showAlert(data.error || 'Failed to send WhatsApp bill PDF', 'error', 'WhatsApp Error');
             }
         } catch (err) {
             showAlert(err.message, 'error', 'Error');
         } finally {
+            setWaCaptureSale(null);
             setWaSending(false);
         }
     };
@@ -2891,34 +2924,34 @@ export default function CustomersPage() {
                                 ) : activeLedgerTab === 'statement' ? (
                                     /* TAB 1: STATEMENT TABLE */
                                     <div className="overflow-x-auto w-full border border-gray-200 rounded-xl">
-                                        <table className="w-full text-left text-xs border-collapse min-w-[680px]">
+                                        <table className="w-full text-left text-sm border-collapse min-w-[680px]">
                                             <thead>
-                                                <tr className="bg-gray-50 border-b border-gray-200 text-gray-600 font-bold uppercase tracking-wider text-[10px]">
-                                                    <th className="p-2.5">Date</th>
-                                                    <th className="p-2.5 min-w-[190px]">Description / Voucher</th>
-                                                    <th className="p-2.5 text-center">Type</th>
-                                                    <th className="p-2.5 text-right">Purchase (Debit+)</th>
-                                                    <th className="p-2.5 text-right">Payment / Return (Credit-)</th>
-                                                    <th className="p-2.5 text-right">Running Due Balance</th>
+                                                <tr className="bg-gray-50 border-b border-gray-200 text-gray-700 font-extrabold uppercase tracking-wider text-xs">
+                                                    <th className="p-3">Date</th>
+                                                    <th className="p-3 min-w-[190px]">Description / Voucher</th>
+                                                    <th className="p-3 text-center">Type</th>
+                                                    <th className="p-3 text-right">Purchase (Debit+)</th>
+                                                    <th className="p-3 text-right">Payment / Return (Credit-)</th>
+                                                    <th className="p-3 text-right">Running Due Balance</th>
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-gray-100">
                                                 {ledger.length === 0 ? (
                                                     <tr>
-                                                        <td colSpan={6} className="py-8 text-center text-gray-400">
+                                                        <td colSpan={6} className="py-8 text-center text-gray-400 text-sm">
                                                             No transactions recorded yet for this customer.
                                                         </td>
                                                     </tr>
                                                 ) : (
                                                     ledger.map((row) => (
                                                         <tr key={row.id} className="hover:bg-slate-100/20">
-                                                            <td className="p-2.5 text-gray-600 font-mono text-[11px]">
+                                                            <td className="p-3 text-gray-700 font-mono text-xs sm:text-sm font-medium">
                                                                 {formatOnlyDate(row.payment_date || row.created_at)}
                                                             </td>
-                                                            <td className="p-2.5 font-semibold text-gray-800">
+                                                            <td className="p-3 font-bold text-gray-900 text-sm">
                                                                 {row.description}
                                                                 {row.type !== 'return' && row.payment_method && row.payment_method !== 'credit_note' && (
-                                                                    <span className="text-[10px] text-gray-400 font-normal ml-1">
+                                                                    <span className="text-xs text-gray-500 font-normal ml-1.5">
                                                                         ({row.payment_method})
                                                                     </span>
                                                                 )}
@@ -2932,16 +2965,16 @@ export default function CustomersPage() {
                                                                                 setCreditNoteModalOpen(true);
                                                                             }
                                                                         }}
-                                                                        className="text-[10px] text-purple-700 font-extrabold ml-1.5 px-2 py-0.5 rounded-md bg-purple-50 hover:bg-purple-100 border border-purple-200 inline-flex items-center gap-1 cursor-pointer transition-all hover:scale-105"
+                                                                        className="text-xs text-purple-700 font-extrabold ml-1.5 px-2.5 py-0.5 rounded-md bg-purple-50 hover:bg-purple-100 border border-purple-200 inline-flex items-center gap-1 cursor-pointer transition-all hover:scale-105"
                                                                         title="View Official Credit Note PDF, Print & Send WhatsApp"
                                                                     >
-                                                                        <IconReceipt className="w-3 h-3 text-purple-600" />
+                                                                        <IconReceipt className="w-3.5 h-3.5 text-purple-600" />
                                                                         <span>Credit Note PDF</span>
                                                                     </button>
                                                                 )}
                                                             </td>
-                                                            <td className="p-2.5 text-center">
-                                                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${row.type === 'charge'
+                                                            <td className="p-3 text-center">
+                                                                <span className={`px-2.5 py-1 rounded-md text-xs font-bold ${row.type === 'charge'
                                                                     ? 'bg-rose-50 text-rose-700 border border-rose-200'
                                                                     : row.type === 'return'
                                                                         ? (row.payment_method === 'cash' || row.description?.includes('Cash Refund') || row.is_cash_refund
@@ -2956,24 +2989,24 @@ export default function CustomersPage() {
                                                                             : 'Payment')}
                                                                 </span>
                                                             </td>
-                                                            <td className="p-2.5 text-right font-bold text-rose-600 font-mono">
+                                                            <td className="p-3 text-right font-bold text-rose-600 font-mono text-sm">
                                                                 {row.type === 'charge' ? `Rs. ${Number(row.amount || 0).toLocaleString()}` : '-'}
                                                             </td>
-                                                            <td className="p-2.5 text-right font-bold font-mono">
+                                                            <td className="p-3 text-right font-bold font-mono text-sm">
                                                                 {row.type === 'payment' ? (
                                                                     <span className="text-emerald-700">Rs. {Number(row.amount || 0).toLocaleString()}</span>
                                                                 ) : row.type === 'return' ? (
                                                                     row.payment_method === 'cash' || row.description?.includes('Cash Refund') || row.is_cash_refund ? (
                                                                         <div className="text-right">
                                                                             <span className="text-blue-700 font-bold">Rs. {Number(row.amount || 0).toLocaleString()}</span>
-                                                                            <span className="block text-[9.5px] font-sans text-blue-600 font-medium">(Paid in Cash)</span>
+                                                                            <span className="block text-[11px] font-sans text-blue-600 font-medium">(Paid in Cash)</span>
                                                                         </div>
                                                                     ) : (
                                                                         <span className="text-purple-700 font-bold">Rs. {Number(row.amount || 0).toLocaleString()}</span>
                                                                     )
                                                                 ) : '-'}
                                                             </td>
-                                                            <td className="p-2.5 text-right font-black text-gray-900 font-mono text-xs">
+                                                            <td className="p-3 text-right font-black text-gray-900 font-mono text-sm">
                                                                 Rs. {Number(row.running_balance || 0).toLocaleString()}
                                                             </td>
                                                         </tr>
@@ -2982,11 +3015,11 @@ export default function CustomersPage() {
                                             </tbody>
                                             {ledger.length > 0 && (
                                                 <tfoot>
-                                                    <tr className="bg-gray-50/90 border-t-2 border-gray-300 font-bold text-xs">
-                                                        <td colSpan={3} className="p-2.5 text-gray-800">Total Account Summary</td>
-                                                        <td className="p-2.5 text-right text-rose-600 font-mono">Rs. {Math.round(totalBilled).toLocaleString()}</td>
-                                                        <td className="p-2.5 text-right text-emerald-700 font-mono">Rs. {Math.round(totalCreditsApplied).toLocaleString()}</td>
-                                                        <td className="p-2.5 text-right text-gray-900 font-black font-mono">Rs. {Math.round(currentBalance).toLocaleString()}</td>
+                                                    <tr className="bg-gray-50/90 border-t-2 border-gray-300 font-extrabold text-sm">
+                                                        <td colSpan={3} className="p-3 text-gray-900">Total Account Summary</td>
+                                                        <td className="p-3 text-right text-rose-600 font-mono">Rs. {Math.round(totalBilled).toLocaleString()}</td>
+                                                        <td className="p-3 text-right text-emerald-700 font-mono">Rs. {Math.round(totalCreditsApplied).toLocaleString()}</td>
+                                                        <td className="p-3 text-right text-gray-900 font-black font-mono text-base">Rs. {Math.round(currentBalance).toLocaleString()}</td>
                                                     </tr>
                                                 </tfoot>
                                             )}
@@ -3615,6 +3648,24 @@ export default function CustomersPage() {
                     waSending={waSending}
                     elemId="printable-invoice-a4"
                 />
+
+                {/* OFF-SCREEN A4 BILL CAPTURE FOR DIRECT "SEND BILL" FROM INVOICES & BILLS TAB */}
+                {waCaptureSale && (
+                    <WholesaleA4InvoiceModal
+                        hiddenCapture={true}
+                        isOpen={true}
+                        onClose={() => setWaCaptureSale(null)}
+                        invoice={waCaptureSale}
+                        settings={settings}
+                        prevBalance={waCaptureSale?.current_customer_balance !== undefined
+                            ? (parseFloat(waCaptureSale.current_customer_balance) - (parseFloat(waCaptureSale.remaining_balance) || 0))
+                            : (selectedCustomer?.balance !== undefined ? (parseFloat(selectedCustomer.balance) - (parseFloat(waCaptureSale?.remaining_balance) || 0)) : 0)}
+                        newBalance={waCaptureSale?.current_customer_balance !== undefined
+                            ? parseFloat(waCaptureSale.current_customer_balance)
+                            : null}
+                        elemId="printable-invoice-a4-capture"
+                    />
+                )}
 
                 {/* DEDICATED 80mm THERMAL RECEIPT MODAL (PREVIEW & DIRECT PRINT) */}
                 {thermalModalOpen && selectedSaleDetail && (() => {

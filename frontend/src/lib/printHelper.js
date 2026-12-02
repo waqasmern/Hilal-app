@@ -860,20 +860,21 @@ export function generateThermalReceiptHtml(inv, settings = {}, cashierName = '',
         </table>
     </div>
 
-    <!-- 3. ITEMS TABLE (5 BALANCED COLUMNS, CLEAN NO VERTICAL BORDERS) -->
+    <!-- 3. ITEMS TABLE (6 BALANCED COLUMNS WITH # COUNT, CLEAN NO VERTICAL BORDERS) -->
     <div style="padding: 3px 0;">
         <table style="width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 8.5px; border-top: 1.5px solid #000000; border-bottom: 1.5px solid #000000;">
             <thead>
                 <tr style="text-transform: uppercase; background-color: #f3f4f6; border-bottom: 1.5px solid #000000;">
-                    <th style="text-align: left; width: 37%; padding: 4px 1px 4px 0; font-weight: 900; color: #000000; border: none;">Item</th>
+                    <th style="text-align: center; width: 7%; padding: 4px 1px; font-weight: 900; color: #000000; border: none;">#</th>
+                    <th style="text-align: left; width: 33%; padding: 4px 1px 4px 1px; font-weight: 900; color: #000000; border: none;">Item</th>
                     <th style="text-align: center; width: 14%; padding: 4px 1px; font-weight: 900; color: #000000; border: none;">Qty</th>
-                    <th style="text-align: right; width: 16%; padding: 4px 2px; font-weight: 900; color: #000000; border: none;">Rate</th>
-                    <th style="text-align: center; width: 13%; padding: 4px 1px; font-weight: 900; color: #000000; border: none;">Disc</th>
-                    <th style="text-align: right; width: 20%; padding: 4px 2px 4px 1px; font-weight: 900; color: #000000; border: none;">Net</th>
+                    <th style="text-align: right; width: 15%; padding: 4px 2px; font-weight: 900; color: #000000; border: none;">Rate</th>
+                    <th style="text-align: center; width: 12%; padding: 4px 1px; font-weight: 900; color: #000000; border: none;">Disc</th>
+                    <th style="text-align: right; width: 19%; padding: 4px 2px 4px 1px; font-weight: 900; color: #000000; border: none;">Net</th>
                 </tr>
             </thead>
             <tbody>
-                ${items.map((it) => {
+                ${items.map((it, idx) => {
         const factor = parseFloat(it.conversion_factor) || 1;
         const isBulk = factor > 1;
         const uSymbol = it.base_unit || it.unit_symbol || it.unit_name || 'pcs';
@@ -888,7 +889,10 @@ export function generateThermalReceiptHtml(inv, settings = {}, cashierName = '',
 
         return `
                     <tr style="vertical-align: top; border-bottom: 1px solid #000000;">
-                        <td style="padding: 3.5px 1px 3.5px 0; text-align: left; border: none;">
+                        <td style="padding: 3.5px 1px; text-align: center; font-size: 8.5px; font-weight: 900; color: #000000; border: none;">
+                            ${idx + 1}
+                        </td>
+                        <td style="padding: 3.5px 1px 3.5px 1px; text-align: left; border: none;">
                             <div class="item-title" style="font-size: 9.5px; font-weight: 700; line-height: 1.2; word-break: break-word;">${it.product_name}</div>
                             ${hasSub ? `<div class="item-sub" style="font-size: 8px; font-weight: 700; margin-top: 1px;">${variantText}${packageDetail}</div>` : ''}
                         </td>
