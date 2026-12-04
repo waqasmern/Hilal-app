@@ -5,6 +5,44 @@
  */
 
 import { generateCode39Svg } from './barcodeGenerator';
+import { apiUrl } from './api';
+
+const DEVICE_PRINT_PREFS_KEY = 'hilal_device_print_prefs';
+
+/**
+ * Get per-device printing preferences stored locally on THIS device (never overwritten by other LAN devices).
+ * mode: 'local' (this device's own printer) | 'server' (Global Server Printer on Main PC)
+ */
+export function getDevicePrintPrefs() {
+    if (typeof window === 'undefined') {
+        return { mode: 'local', localThermalPrinter: '', localA4Printer: '' };
+    }
+    try {
+        const raw = window.localStorage.getItem(DEVICE_PRINT_PREFS_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            return {
+                mode: parsed.mode === 'server' ? 'server' : 'local',
+                localThermalPrinter: (parsed.localThermalPrinter || '').trim(),
+                localA4Printer: (parsed.localA4Printer || '').trim()
+            };
+        }
+    } catch (_) { }
+    return { mode: 'local', localThermalPrinter: '', localA4Printer: '' };
+}
+
+export function saveDevicePrintPrefs(prefs = {}) {
+    if (typeof window === 'undefined') return;
+    try {
+        const current = getDevicePrintPrefs();
+        const next = {
+            mode: prefs.mode === 'server' ? 'server' : (prefs.mode === 'local' ? 'local' : current.mode),
+            localThermalPrinter: prefs.localThermalPrinter !== undefined ? String(prefs.localThermalPrinter || '').trim() : current.localThermalPrinter,
+            localA4Printer: prefs.localA4Printer !== undefined ? String(prefs.localA4Printer || '').trim() : current.localA4Printer
+        };
+        window.localStorage.setItem(DEVICE_PRINT_PREFS_KEY, JSON.stringify(next));
+    } catch (_) { }
+}
 
 export function isElectronRenderer() {
     return (
@@ -61,21 +99,49 @@ export async function getInstalledPrinters() {
  */
 export async function triggerPrint(html, silentMode = false, printerName = null, format = 'thermal') {
     if (!html) return false;
-    console.log('[printHelper] triggerPrint called. silentMode:', silentMode, 'printerName:', printerName, 'format:', format);
+    const devicePrefs = getDevicePrintPrefs();
+    const cleanedHtml = html.replace(/<script\b[^>]*>([\s\S]*?window\.print[\s\S]*?)<\/script>/gi, '');
+
+    // 1. GLOBAL SERVER PRINTER MODE (Routes print job over LAN to the Main Server PC's printer)
+    if (devicePrefs.mode === 'server') {
+        try {
+            console.log('[printHelper] Routing print job to Global Server Printer. format:', format);
+            const res = await fetch(apiUrl('/api/print/jobs'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    html: cleanedHtml,
+                    format: format || 'thermal',
+                    silent: true
+                })
+            });
+            if (res.ok) {
+                return true;
+            }
+            console.warn('[printHelper] Global Server Printer request failed, falling back to local print.');
+        } catch (serverErr) {
+            console.warn('[printHelper] Global Server Printer unreachable, falling back to local print:', serverErr);
+        }
+    }
+
+    // 2. LOCAL DEVICE PRINTER MODE (Uses this device's own local printer override if configured)
+    let effectivePrinter = printerName;
+    if (format === 'a4' && devicePrefs.localA4Printer) {
+        effectivePrinter = devicePrefs.localA4Printer;
+    } else if (format !== 'a4' && devicePrefs.localThermalPrinter) {
+        effectivePrinter = devicePrefs.localThermalPrinter;
+    }
+    const effectiveSilent = effectivePrinter === 'os_dialog' ? false : !!silentMode;
+
+    console.log('[printHelper] triggerPrint local mode. silentMode:', effectiveSilent, 'printerName:', effectivePrinter, 'format:', format);
     const isElectron = isElectronRenderer();
-    console.log('[printHelper] isElectronRenderer() output:', isElectron);
 
     if (isElectron) {
         try {
             const { ipcRenderer } = window.require('electron');
-            console.log('[printHelper] Electron detected. Invoking print-html IPC. silentMode:', silentMode, 'printer:', printerName, 'format:', format);
-
-            // Strip any inline print scripts so the hidden window doesn't print/close itself
-            const cleanedHtml = html.replace(/<script\b[^>]*>([\s\S]*?window\.print[\s\S]*?)<\/script>/gi, '');
-
             const printPayload = {
-                silent: !!silentMode,
-                printerName: (printerName && printerName !== 'os_dialog') ? printerName : null,
+                silent: effectiveSilent,
+                printerName: (effectivePrinter && effectivePrinter !== 'os_dialog') ? effectivePrinter : null,
                 format: format || 'thermal'
             };
             const success = await ipcRenderer.invoke('print-html', cleanedHtml, printPayload);

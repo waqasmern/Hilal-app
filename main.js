@@ -98,6 +98,28 @@ function createWindow() {
 function startBackend() {
   console.log('Starting Hilal Wholesaler backend...');
   try {
+    // Expose sequential print bridge & server printer list to backend for LAN Global Server Printer requests
+    global.hilalServerPrintHandler = async (payload) => {
+      if (!payload || !payload.html) return false;
+      console.log('[main.js LAN Print Bridge] Executing job for printer:', payload.printer_name || 'default', 'format:', payload.format || 'thermal');
+      return await executePrintHtmlSequential(payload.html, {
+        silent: payload.silent !== false,
+        printerName: payload.printer_name || null,
+        format: payload.format || 'thermal'
+      });
+    };
+
+    global.hilalGetServerPrinters = async () => {
+      try {
+        if (!mainWindow || mainWindow.isDestroyed()) return [];
+        const printers = await mainWindow.webContents.getPrintersAsync();
+        return (printers || []).map(p => ({ name: p.name, isDefault: !!p.isDefault }));
+      } catch (e) {
+        console.warn('[main.js hilalGetServerPrinters] Error:', e.message);
+        return [];
+      }
+    };
+
     const fs = require('fs');
     const resourceBackend = path.join(process.resourcesPath, 'backend', 'server.js');
     if (app.isPackaged && fs.existsSync(resourceBackend)) {
@@ -223,11 +245,33 @@ ipcMain.handle('open-pdf-in-browser', async (event, pdfBase64, fileName) => {
   }
 });
 
+// ─── Promise-based Mutex Queue for Hidden Print Window ──────────────────────
+// Guarantees local IPC print requests and remote LAN Global Server Printer jobs
+// execute sequentially without colliding on the shared hidden print window.
+let printExecutionLock = Promise.resolve();
+
+function executePrintHtmlSequential(html, printerNameOrOptions) {
+  return new Promise((resolve) => {
+    printExecutionLock = printExecutionLock
+      .catch(() => {})
+      .then(() => executePrintHtmlDirect(html, printerNameOrOptions))
+      .then((result) => resolve(result))
+      .catch((err) => {
+        console.error('[main.js printExecutionLock] Error:', err);
+        resolve(false);
+      });
+  });
+}
+
 // ─── Silent / Native Print via IPC ──────────────────────────────────────────
 // Renderer sends raw HTML + optional printerName (or options object).
 //   printerName provided  → silent: true  (NO dialog, NO extra window)
 //   printerName omitted   → silent: false (OS dialog, but no extra app window)
 ipcMain.handle('print-html', async (event, html, printerNameOrOptions) => {
+  return await executePrintHtmlSequential(html, printerNameOrOptions);
+});
+
+async function executePrintHtmlDirect(html, printerNameOrOptions) {
   let printerName = null;
   let isSilent = false;
   let isA4 = false;
@@ -417,7 +461,7 @@ ipcMain.handle('print-html', async (event, html, printerNameOrOptions) => {
       });
     }
   });
-});
+}
 
 app.on('ready', () => {
   const isDev = !app.isPackaged;

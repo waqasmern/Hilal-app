@@ -464,7 +464,7 @@ app.get('/api/products', (req, res) => {
             c.id as category_id, c.name as category_name,
             b.id as brand_id, b.name as brand_name,
             v.id as variant_id, v.uuid as variant_uuid, v.sku, v.barcode as variant_barcode, 
-            v.variant_name, v.minimum_stock, v.reorder_level, v.is_loose_allowed, v.current_stock,
+            v.variant_name, v.minimum_stock, v.reorder_level, v.is_loose_allowed, v.current_stock, v.expiry_date,
             v.base_unit_id, u.id as unit_id, u.name as unit_name, u.symbol as unit_symbol
         FROM products p
         JOIN categories c ON p.category_id = c.id
@@ -541,8 +541,9 @@ app.patch('/api/products/:identifier/essential', (req, res) => {
 });
 
 app.post('/api/products', authenticateToken, requireAdmin, (req, res) => {
-    const { category_id, brand_id, name, description, image, variant_name, sku, barcode, base_unit_id, minimum_stock, reorder_level, is_loose_allowed, packagings, is_essential, initial_stock, opening_stock } = req.body;
+    const { category_id, brand_id, name, description, image, variant_name, sku, barcode, base_unit_id, minimum_stock, reorder_level, is_loose_allowed, packagings, is_essential, initial_stock, opening_stock, expiry_date } = req.body;
     const initialQty = parseFloat(initial_stock || opening_stock || req.body.initial_quantity) || 0;
+    const finalExpiryDate = (expiry_date && String(expiry_date).trim()) ? String(expiry_date).trim() : null;
 
     if (!category_id || !name || !base_unit_id) {
         return res.status(400).json({ error: 'Category, Product Name, and Base Unit are required' });
@@ -568,9 +569,9 @@ app.post('/api/products', authenticateToken, requireAdmin, (req, res) => {
                 const variantUUID = generateUUID();
 
                 db.run(
-                    `INSERT INTO product_variants (uuid, product_id, sku, barcode, variant_name, base_unit_id, minimum_stock, reorder_level, is_loose_allowed, current_stock)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                    [variantUUID, productId, finalSku, finalBarcode, finalVariantName, base_unit_id, minimum_stock || 10, reorder_level || 15, is_loose_allowed ? 1 : 0, initialQty],
+                    `INSERT INTO product_variants (uuid, product_id, sku, barcode, variant_name, base_unit_id, minimum_stock, reorder_level, is_loose_allowed, current_stock, expiry_date)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [variantUUID, productId, finalSku, finalBarcode, finalVariantName, base_unit_id, minimum_stock || 10, reorder_level || 15, is_loose_allowed ? 1 : 0, initialQty, finalExpiryDate],
                     function (err) {
                         if (err) {
                             db.run("ROLLBACK");
@@ -629,7 +630,7 @@ app.put('/api/products/:variant_id', authenticateToken, requireAdmin, (req, res)
     const {
         name, category_id, brand_id, description, image,
         variant_name, sku, barcode, base_unit_id,
-        minimum_stock, reorder_level, is_loose_allowed, packagings, is_essential
+        minimum_stock, reorder_level, is_loose_allowed, packagings, is_essential, expiry_date
     } = req.body;
 
     if (!name || !name.trim()) {
@@ -665,6 +666,21 @@ app.put('/api/products/:variant_id', authenticateToken, requireAdmin, (req, res)
                     }
 
                     // 2. Update Variant
+                    const updateExpiryClause = expiry_date !== undefined ? `, expiry_date = ?` : '';
+                    const variantUpdateParams = [
+                        variant_name ? variant_name.trim() : null,
+                        sku ? sku.trim() : null,
+                        barcode ? barcode.trim() : null,
+                        base_unit_id ? parseInt(base_unit_id) : null,
+                        minimum_stock !== undefined ? parseFloat(minimum_stock) : null,
+                        reorder_level !== undefined ? parseFloat(reorder_level) : null,
+                        is_loose_allowed !== undefined ? (is_loose_allowed ? 1 : 0) : null
+                    ];
+                    if (expiry_date !== undefined) {
+                        variantUpdateParams.push((expiry_date && String(expiry_date).trim()) ? String(expiry_date).trim() : null);
+                    }
+                    variantUpdateParams.push(variantId);
+
                     db.run(
                         `UPDATE product_variants 
                          SET variant_name = COALESCE(?, variant_name),
@@ -673,18 +689,9 @@ app.put('/api/products/:variant_id', authenticateToken, requireAdmin, (req, res)
                              base_unit_id = COALESCE(?, base_unit_id),
                              minimum_stock = COALESCE(?, minimum_stock),
                              reorder_level = COALESCE(?, reorder_level),
-                             is_loose_allowed = COALESCE(?, is_loose_allowed)
+                             is_loose_allowed = COALESCE(?, is_loose_allowed)${updateExpiryClause}
                          WHERE id = ?`,
-                        [
-                            variant_name ? variant_name.trim() : null,
-                            sku ? sku.trim() : null,
-                            barcode ? barcode.trim() : null,
-                            base_unit_id ? parseInt(base_unit_id) : null,
-                            minimum_stock !== undefined ? parseFloat(minimum_stock) : null,
-                            reorder_level !== undefined ? parseFloat(reorder_level) : null,
-                            is_loose_allowed !== undefined ? (is_loose_allowed ? 1 : 0) : null,
-                            variantId
-                        ],
+                        variantUpdateParams,
                         function (err) {
                             if (err) {
                                 db.run("ROLLBACK");
@@ -866,7 +873,7 @@ app.get('/api/inventory/stock', (req, res) => {
     if (!isPaginated) {
         const query = `
             SELECT 
-                v.id as variant_id, v.sku, v.barcode as variant_barcode, v.variant_name, v.current_stock, v.minimum_stock, v.reorder_level, v.is_loose_allowed,
+                v.id as variant_id, v.sku, v.barcode as variant_barcode, v.variant_name, v.current_stock, v.minimum_stock, v.reorder_level, v.is_loose_allowed, v.expiry_date,
                 v.base_unit_id,
                 p.id as product_id, p.name as product_name, p.image, COALESCE(p.is_essential, 0) as is_essential,
                 c.id as category_id, c.name as category_name, u.name as unit_name, u.symbol as unit_symbol,
@@ -937,7 +944,7 @@ app.get('/api/inventory/stock', (req, res) => {
 
         const dataQuery = `
             SELECT 
-                v.id as variant_id, v.sku, v.barcode as variant_barcode, v.variant_name, v.current_stock, v.minimum_stock, v.reorder_level, v.is_loose_allowed,
+                v.id as variant_id, v.sku, v.barcode as variant_barcode, v.variant_name, v.current_stock, v.minimum_stock, v.reorder_level, v.is_loose_allowed, v.expiry_date,
                 v.base_unit_id,
                 p.id as product_id, p.name as product_name, p.image, COALESCE(p.is_essential, 0) as is_essential,
                 c.id as category_id, c.name as category_name, u.name as unit_name, u.symbol as unit_symbol,
@@ -2807,18 +2814,11 @@ HAVING(total_bought - already_returned) > 0.0001
 
 app.get('/api/customers/:id/statement-pdf', (req, res) => {
     const { id } = req.params;
+    const { startDate, endDate } = req.query;
     db.get("SELECT * FROM customers WHERE id = ?", [id], (err, customer) => {
         if (err || !customer) return res.status(404).send('Customer not found');
 
         db.all("SELECT * FROM customer_ledger WHERE customer_id = ? ORDER BY created_at ASC, id ASC", [id], (err, entries) => {
-            let running = 0;
-            const ledgerWithRunning = (entries || []).map(entry => {
-                const isCashRefund = entry.type === 'return' && (entry.payment_method === 'cash' || (entry.description && entry.description.includes('Cash Refund')));
-                if (entry.type === 'charge') running += entry.amount;
-                else if (entry.type === 'payment' || (entry.type === 'return' && !isCashRefund)) running -= entry.amount;
-                return { ...entry, running_balance: running, is_cash_refund: isCashRefund };
-            });
-
             db.all("SELECT key, value FROM settings", [], (err, settings) => {
                 let shopName = 'Hilal Wholesaler Shop';
                 let shopAddress = 'Main Bazaar, Timergara, KP, Pakistan';
@@ -2842,13 +2842,28 @@ app.get('/api/customers/:id/statement-pdf', (req, res) => {
 
                 delete require.cache[require.resolve('./services/reminderService')];
                 const freshReminderService = require('./services/reminderService');
-                const pdfBuf = freshReminderService.generateCustomerLedgerPdf(shopName, customer, ledgerWithRunning, bankAccounts, { shopAddress, shopPhone, shopEmail });
+                const isDateFiltered = !!(startDate || endDate);
+                const filteredObj = freshReminderService.filterLedgerByDateRange(entries || [], startDate, endDate);
+                const pdfBuf = freshReminderService.generateCustomerLedgerPdf(
+                    shopName,
+                    customer,
+                    filteredObj.entries,
+                    bankAccounts,
+                    {
+                        shopAddress,
+                        shopPhone,
+                        shopEmail,
+                        startDate: filteredObj.startDate,
+                        endDate: filteredObj.endDate,
+                        closingBalance: isDateFiltered ? filteredObj.closingBalance : undefined
+                    }
+                );
                 const safeName = (customer.name || 'Customer').replace(/[^a-zA-Z0-9_-]/g, '_');
                 const now = new Date();
                 const pad = (n) => String(n).padStart(2, '0');
-                const timestamp = `${now.getFullYear()} -${pad(now.getMonth() + 1)} -${pad(now.getDate())}_${pad(now.getHours())} -${pad(now.getMinutes())} -${pad(now.getSeconds())} `;
+                const timestamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
                 res.setHeader('Content-Type', 'application/pdf');
-                res.setHeader('Content-Disposition', `attachment; filename = "${safeName}_Statement_${timestamp}.pdf"`);
+                res.setHeader('Content-Disposition', `attachment; filename="${safeName}_Statement_${timestamp}.pdf"`);
                 res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
                 res.setHeader('Pragma', 'no-cache');
                 res.setHeader('Expires', '0');
@@ -4755,7 +4770,7 @@ app.post('/api/whatsapp/send-reminder', authenticateToken, async (req, res) => {
 });
 
 app.post('/api/whatsapp/send-pdf', authenticateToken, async (req, res) => {
-    const { customer_id, phone, pdf_base64, file_name, message, custom_ledger, thumbnail_base64 } = req.body;
+    const { customer_id, phone, pdf_base64, file_name, message, custom_ledger, thumbnail_base64, start_date, end_date } = req.body;
     if (!customer_id && !phone) return res.status(400).json({ error: 'Customer ID or phone required' });
 
     try {
@@ -4764,7 +4779,8 @@ app.post('/api/whatsapp/send-pdf', authenticateToken, async (req, res) => {
         const pdfBuffer = pdf_base64 ? Buffer.from(pdf_base64, 'base64') : null;
         const thumbBuffer = thumbnail_base64 ? Buffer.from(thumbnail_base64, 'base64') : null;
         const fileName = file_name || 'Customer_Dues_Statement.pdf';
-        const result = await freshReminderService.sendCustomerDuesWithPdf(customer_id, pdfBuffer, fileName, message, phone, custom_ledger, thumbBuffer);
+        const dateRangeOptions = (start_date || end_date) ? { startDate: start_date || null, endDate: end_date || null } : null;
+        const result = await freshReminderService.sendCustomerDuesWithPdf(customer_id, pdfBuffer, fileName, message, phone, custom_ledger, thumbBuffer, dateRangeOptions);
         res.json(result);
     } catch (e) {
         res.status(500).json({ error: e.message });
@@ -5939,8 +5955,127 @@ app.delete('/api/backup/:fileName', authenticateToken, requireAdmin, (req, res) 
     });
 });
 
-app.listen(PORT, () => {
-    console.log(`Hilal Wholesaler Express Server listening on http://localhost:${PORT}`);
+// ─── LAN NETWORK INFO & CENTRALIZED GLOBAL SERVER PRINTER APIs ──────────────
+app.get('/api/network-info', (req, res) => {
+    try {
+        const osMod = require('os');
+        const ifaces = osMod.networkInterfaces() || {};
+        const ips = [];
+        Object.keys(ifaces).forEach((name) => {
+            (ifaces[name] || []).forEach((info) => {
+                if (info.family === 'IPv4' && !info.internal) {
+                    ips.push({ interface: name, address: info.address });
+                }
+            });
+        });
+        // Prefer standard 192.168.x.x / 10.x.x.x LAN interfaces first
+        const preferred = ips.find(i => /^192\.168\./.test(i.address))
+            || ips.find(i => /^10\./.test(i.address))
+            || ips[0]
+            || { interface: 'localhost', address: '127.0.0.1' };
+
+        res.json({
+            hostname: osMod.hostname(),
+            port: PORT,
+            primaryIp: preferred.address,
+            lanUrl: `http://${preferred.address}:${PORT}`,
+            ips,
+            hasServerPrinterBridge: typeof global.hilalServerPrintHandler === 'function'
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.get('/api/print/server-printers', async (req, res) => {
+    try {
+        if (typeof global.hilalGetServerPrinters === 'function') {
+            const printers = await global.hilalGetServerPrinters();
+            return res.json({ available: true, printers: printers || [] });
+        }
+        return res.json({ available: false, printers: [] });
+    } catch (err) {
+        res.status(500).json({ error: err.message, printers: [] });
+    }
+});
+
+app.post('/api/print/jobs', (req, res) => {
+    const { html, printer_name, format = 'thermal', silent = true } = req.body || {};
+    if (!html || !String(html).trim()) {
+        return res.status(400).json({ error: 'HTML print payload is required.' });
+    }
+    if (typeof global.hilalServerPrintHandler !== 'function') {
+        return res.status(503).json({ error: 'Global Server Printer is only available when the Main Server Desktop App is running.' });
+    }
+
+    const dispatchWithPrinter = (targetPrinter) => {
+        // Acknowledge immediately (<20ms) so remote LAN device UI never freezes
+        res.json({
+            success: true,
+            status: 'dispatched',
+            printer: targetPrinter || 'System Default'
+        });
+
+        setImmediate(async () => {
+            try {
+                await global.hilalServerPrintHandler({
+                    html,
+                    printer_name: targetPrinter || null,
+                    format,
+                    silent: silent !== false
+                });
+            } catch (err) {
+                console.error('[LAN Global Server Printer Error]:', err.message);
+            }
+        });
+    };
+
+    if (printer_name && String(printer_name).trim()) {
+        return dispatchWithPrinter(String(printer_name).trim());
+    }
+
+    // Resolve configured Global Server Printer from settings table
+    db.all("SELECT key, value FROM settings WHERE key IN ('global_server_printer', 'global_server_a4_printer', 'selected_printer', 'selected_a4_printer')", [], (err, rows) => {
+        const map = {};
+        (rows || []).forEach(r => { map[r.key] = (r.value || '').trim(); });
+        let resolvedPrinter = '';
+        if (format === 'a4') {
+            resolvedPrinter = map.global_server_a4_printer || map.global_server_printer || map.selected_a4_printer || '';
+        } else {
+            resolvedPrinter = map.global_server_printer || map.selected_printer || '';
+        }
+        if (resolvedPrinter === 'os_dialog' || resolvedPrinter === 'same_as_thermal') resolvedPrinter = '';
+        dispatchWithPrinter(resolvedPrinter);
+    });
+});
+
+// ─── SERVE FRONTEND STATIC BUILD FOR LAN MULTI-DEVICE BROWSER ACCESS ────────
+const frontendOutDir = path.join(__dirname, '..', 'frontend', 'out');
+const mountLanStaticRoutes = (expressApp) => {
+    if (!fs.existsSync(frontendOutDir)) return;
+    expressApp.use(express.static(frontendOutDir));
+    const spaRoutes = [
+        '/', '/login', '/pos', '/sales', '/inventory', '/products',
+        '/customers', '/suppliers', '/purchases', '/payments',
+        '/expenses', '/reports', '/backup', '/users', '/settings'
+    ];
+    spaRoutes.forEach((routePath) => {
+        expressApp.get(routePath, (req, res) => {
+            const subPath = routePath === '/' ? 'index.html' : path.join(routePath.replace(/^\//, ''), 'index.html');
+            const candidate = path.join(frontendOutDir, subPath);
+            if (fs.existsSync(candidate)) {
+                return res.sendFile(candidate);
+            }
+            return res.sendFile(path.join(frontendOutDir, 'index.html'));
+        });
+    });
+};
+
+mountLanStaticRoutes(app);
+
+// Bind to 0.0.0.0 so all LAN devices (Wi-Fi, Ethernet, Localhost) can connect
+app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Hilal Wholesaler Express Server listening on http://0.0.0.0:${PORT} (LAN Ready)`);
     // Initialize WhatsApp & Reminder Scheduler in background
     setTimeout(() => {
         try {
@@ -5976,6 +6111,23 @@ app.listen(PORT, () => {
         }
     }, TWENTY_FOUR_HOURS);
 });
+
+// Optional secondary LAN static frontend listener on Port 3000 (skips gracefully if Next.js dev server is active)
+try {
+    if (fs.existsSync(frontendOutDir)) {
+        const lanClientApp = express();
+        lanClientApp.use(cors());
+        mountLanStaticRoutes(lanClientApp);
+        const lanClientServer = lanClientApp.listen(3000, '0.0.0.0', () => {
+            console.log('[LAN Client Server] Serving frontend on http://0.0.0.0:3000 for LAN browsers/tablets');
+        });
+        lanClientServer.on('error', (err) => {
+            if (err.code === 'EADDRINUSE') {
+                console.log('[LAN Client Server] Port 3000 already in use (Next.js dev server active), skipping secondary listener.');
+            }
+        });
+    }
+} catch (_) { }
 
 // Process-level unhandled rejection & exception guards
 process.on('unhandledRejection', (reason, promise) => {

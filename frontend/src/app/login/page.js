@@ -4,6 +4,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import { loginSuccess, setSettings } from '../../store';
 import { useRouter } from 'next/navigation';
 import { IconLock, IconEye, IconEyeOff, IconSpinner, IconShield } from '../components/Icons';
+import { apiUrl } from '../../lib/api';
 
 export default function LoginPage() {
     const dispatch = useDispatch();
@@ -21,7 +22,7 @@ export default function LoginPage() {
         setMounted(true);
         const fetchSettings = async () => {
             try {
-                const res = await fetch('http://localhost:5000/api/settings');
+                const res = await fetch(apiUrl('/api/settings'));
                 if (res.ok) {
                     const data = await res.json();
                     dispatch(setSettings(data));
@@ -37,7 +38,7 @@ export default function LoginPage() {
         setLoading(true);
 
         try {
-            const res = await fetch('http://localhost:5000/api/auth/login', {
+            const res = await fetch(apiUrl('/api/auth/login'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ username, password })

@@ -189,14 +189,20 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
     });
 
     const totalCreditsApplied = paymentsReceived + khataReturns;
-    const curBal = Number(customer.balance || 0);
+    const curBal = (shopDetails && shopDetails.closingBalance !== undefined && shopDetails.closingBalance !== null)
+        ? Number(shopDetails.closingBalance)
+        : Number(customer.balance || 0);
 
     const todayDate = new Date();
     const todayStr = formatPdfDate(todayDate);
 
     // Format date range as "01 Nov 2026 To 30 Nov 2026"
     const formatStatementDate = (dInput) => {
-        const d = dInput instanceof Date ? dInput : new Date(String(dInput || '').replace(' ', 'T'));
+        if (!dInput) return todayStr;
+        const rawStr = String(dInput).trim();
+        const d = dInput instanceof Date
+            ? dInput
+            : new Date(/^\d{4}-\d{2}-\d{2}$/.test(rawStr) ? `${rawStr}T00:00:00` : rawStr.replace(' ', 'T'));
         if (isNaN(d.getTime())) return todayStr;
         const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
         return `${String(d.getDate()).padStart(2, '0')} ${months[d.getMonth()]} ${d.getFullYear()}`;
@@ -207,21 +213,25 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
         .filter(d => !isNaN(d.getTime()))
         .sort((a, b) => a - b);
 
-    const rangeFromStr = validEntryDates.length > 0
-        ? formatStatementDate(validEntryDates[0])
-        : formatStatementDate(new Date(todayDate.getFullYear(), todayDate.getMonth(), 1));
-    const rangeToStr = validEntryDates.length > 0
-        ? formatStatementDate(validEntryDates[validEntryDates.length - 1] > todayDate ? validEntryDates[validEntryDates.length - 1] : todayDate)
-        : formatStatementDate(todayDate);
+    const rangeFromStr = (shopDetails && shopDetails.startDate)
+        ? formatStatementDate(shopDetails.startDate)
+        : (validEntryDates.length > 0
+            ? formatStatementDate(validEntryDates[0])
+            : formatStatementDate(new Date(todayDate.getFullYear(), todayDate.getMonth(), 1)));
+    const rangeToStr = (shopDetails && shopDetails.endDate)
+        ? formatStatementDate(shopDetails.endDate)
+        : (validEntryDates.length > 0
+            ? formatStatementDate(validEntryDates[validEntryDates.length - 1] > todayDate ? validEntryDates[validEntryDates.length - 1] : todayDate)
+            : formatStatementDate(todayDate));
 
     // Page boundaries: A4 [0 0 595 842]. Margins: Left=36, Right=559, Width=523.
     let y = 806;
 
     // 1. TOP-RIGHT: SHOP DETAILS (Right-aligned like reference image)
     const shopTitle = (shopName || 'Hilal Foods Solutions').trim();
-    const shopAddr = (shopDetails.shopAddress || 'Main Bazaar, Timergara, KP, Pakistan').trim();
-    const shopPh = (shopDetails.shopPhone || '+92 300 1234567').trim();
-    const shopEmail = (shopDetails.shopEmail || '').trim();
+    const shopAddr = (shopDetails.shopAddress || shopDetails.shop_address || 'Main Bazaar, Timergara, KP, Pakistan').trim();
+    const shopPh = (shopDetails.shopPhone || shopDetails.shop_phone || '+92 300 1234567').trim();
+    const shopEmail = (shopDetails.shopEmail || shopDetails.shop_email || '').trim();
 
     let shopY = y - 6;
     textRight(559, shopY, shopTitle, '/F2', 15, 0.08, 0.08, 0.08);
@@ -570,10 +580,82 @@ async function generateInvoiceThumbnail(shopData, sale) {
 }
 
 /**
+ * Filter a customer's chronological ledger entries by optional YYYY-MM-DD startDate / endDate.
+ * Automatically computes Opening Balance (brought forward before startDate) and Closing Balance (at endDate).
+ */
+function filterLedgerByDateRange(allEntries = [], startDate = null, endDate = null) {
+    const cleanStart = (startDate && String(startDate).trim()) ? String(startDate).trim().slice(0, 10) : null;
+    const cleanEnd = (endDate && String(endDate).trim()) ? String(endDate).trim().slice(0, 10) : null;
+
+    const extractYMD = (entry) => {
+        const raw = String(entry.payment_date || entry.created_at || '').trim();
+        const m = raw.match(/(\d{4}-\d{2}-\d{2})/);
+        if (m) return m[1];
+        const d = new Date(raw.replace(' ', 'T'));
+        if (!isNaN(d.getTime())) {
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        }
+        return '';
+    };
+
+    let running = 0;
+    let openingBalance = 0;
+    let closingBalance = 0;
+    const filtered = [];
+
+    (allEntries || []).forEach(entry => {
+        const amt = parseFloat(entry.amount) || 0;
+        const isCashRefund = entry.is_cash_refund !== undefined
+            ? entry.is_cash_refund
+            : (entry.type === 'return' && (entry.payment_method === 'cash' || (entry.description && entry.description.includes('Cash Refund'))));
+
+        if (entry.type === 'charge' || entry.type === 'opening_balance') {
+            running += amt;
+        } else if (entry.type === 'payment' || (entry.type === 'return' && !isCashRefund)) {
+            running -= amt;
+        }
+
+        const entryYMD = extractYMD(entry);
+        if (cleanStart && entryYMD && entryYMD < cleanStart) {
+            openingBalance = running;
+            closingBalance = running;
+            return;
+        }
+        if (cleanEnd && entryYMD && entryYMD > cleanEnd) {
+            return;
+        }
+
+        closingBalance = running;
+        filtered.push({ ...entry, running_balance: running, is_cash_refund: isCashRefund });
+    });
+
+    if (cleanStart && openingBalance !== 0) {
+        filtered.unshift({
+            id: 'opening-bf',
+            payment_date: cleanStart,
+            created_at: cleanStart,
+            type: 'opening_balance',
+            amount: openingBalance,
+            description: 'Balance Brought Forward',
+            running_balance: openingBalance,
+            is_cash_refund: false
+        });
+    }
+
+    return {
+        entries: filtered,
+        openingBalance,
+        closingBalance: (cleanStart || cleanEnd) ? closingBalance : running,
+        startDate: cleanStart,
+        endDate: cleanEnd
+    };
+}
+
+/**
  * Send a Customer Dues Statement PDF attachment to a specific customer via WhatsApp
  * Displays the statement header card preview at the top of the message (matching reference)
  */
-async function sendCustomerDuesWithPdf(customerId, pdfBuffer, fileName = 'Customer_Statement.pdf', customMessage = '', directPhone = '', customLedger = null, passedThumbBuffer = null) {
+async function sendCustomerDuesWithPdf(customerId, pdfBuffer, fileName = 'Customer_Statement.pdf', customMessage = '', directPhone = '', customLedger = null, passedThumbBuffer = null, dateRangeOptions = null) {
     const waStatus = getStatus();
     if (waStatus.status !== 'connected') {
         throw new Error('WhatsApp is not connected. Please scan the QR code in Settings to connect WhatsApp.');
@@ -590,7 +672,19 @@ async function sendCustomerDuesWithPdf(customerId, pdfBuffer, fileName = 'Custom
             if (!cleanPhone) return reject(new Error('Customer has no phone number saved'));
 
             const processPdf = async (shopData, waTemplate, ledgerRows, bankAccounts = []) => {
-                const dueAmt = Math.round(parseFloat(customer.balance) || 0);
+                const startDateOpt = dateRangeOptions && dateRangeOptions.startDate ? String(dateRangeOptions.startDate).trim() : null;
+                const endDateOpt = dateRangeOptions && dateRangeOptions.endDate ? String(dateRangeOptions.endDate).trim() : null;
+                const isDateFiltered = !!(startDateOpt || endDateOpt);
+
+                let finalLedgerRows = ledgerRows || [];
+                let effectiveClosingBal = Number(customer.balance || 0);
+                if (isDateFiltered) {
+                    const filteredObj = filterLedgerByDateRange(finalLedgerRows, startDateOpt, endDateOpt);
+                    finalLedgerRows = filteredObj.entries;
+                    effectiveClosingBal = filteredObj.closingBalance;
+                }
+
+                const dueAmt = Math.round(parseFloat(isDateFiltered ? effectiveClosingBal : customer.balance) || 0);
                 let defaultCaption = '';
                 if (dueAmt > 0) {
                     defaultCaption = `Clear your overdue Balance\nRs.${dueAmt.toLocaleString()}`;
@@ -605,23 +699,39 @@ async function sendCustomerDuesWithPdf(customerId, pdfBuffer, fileName = 'Custom
                     : defaultCaption;
 
                 const shopName = (shopData && shopData.shop_name) ? shopData.shop_name : 'Hilal Foods Solutions';
-                const finalBuffer = pdfBuffer || generateCustomerLedgerPdf(shopName, customer, ledgerRows || [], bankAccounts, shopData);
+                const pdfDetails = {
+                    ...shopData,
+                    startDate: startDateOpt,
+                    endDate: endDateOpt,
+                    closingBalance: isDateFiltered ? effectiveClosingBal : undefined
+                };
+                const finalBuffer = pdfBuffer || generateCustomerLedgerPdf(shopName, customer, finalLedgerRows, bankAccounts, pdfDetails);
 
                 // Clean filename matching the screenshot: statement_CustomerOrShopName.pdf
                 const rawName = (customer.business_name || customer.name || 'Customer').trim().replace(/[^a-zA-Z0-9_-]/g, '');
                 const cleanFileName = `statement_${rawName || 'Account'}.pdf`;
                 const finalFileName = fileName || cleanFileName;
 
-                // Format statement date range
-                const validEntryDates = (ledgerRows || [])
+                // Format statement date range for WhatsApp card thumbnail
+                const validEntryDates = finalLedgerRows
                     .map(e => new Date(String(e.payment_date || e.created_at || '').replace(' ', 'T')))
                     .filter(d => !isNaN(d.getTime()))
                     .sort((a, b) => a - b);
                 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-                const fmt = (d) => `${String(d.getDate()).padStart(2, '0')}-${months[d.getMonth()]}-${d.getFullYear()}`;
-                const dateRangeStr = validEntryDates.length > 0
-                    ? `${fmt(validEntryDates[0])} To ${fmt(validEntryDates[validEntryDates.length - 1])}`
-                    : `${fmt(new Date())}`;
+                const fmt = (dInput) => {
+                    const raw = String(dInput || '').trim();
+                    const d = dInput instanceof Date ? dInput : new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T00:00:00` : raw.replace(' ', 'T'));
+                    if (isNaN(d.getTime())) return '';
+                    return `${String(d.getDate()).padStart(2, '0')}-${months[d.getMonth()]}-${d.getFullYear()}`;
+                };
+                let dateRangeStr = `${fmt(new Date())}`;
+                if (startDateOpt || endDateOpt) {
+                    const fromTxt = startDateOpt ? fmt(startDateOpt) : (validEntryDates.length > 0 ? fmt(validEntryDates[0]) : fmt(new Date()));
+                    const toTxt = endDateOpt ? fmt(endDateOpt) : fmt(new Date());
+                    dateRangeStr = `${fromTxt} To ${toTxt}`;
+                } else if (validEntryDates.length > 0) {
+                    dateRangeStr = `${fmt(validEntryDates[0])} To ${fmt(validEntryDates[validEntryDates.length - 1])}`;
+                }
 
                 let finalThumb = passedThumbBuffer;
                 if (!finalThumb) {
@@ -1543,6 +1653,7 @@ module.exports = {
     sendSaleBillReminder,
     generateSimpleBillPdf,
     generateCustomerLedgerPdf,
+    filterLedgerByDateRange,
     generateCreditNotePdf,
     generateInvoiceThumbnail,
     generateStatementThumbnail,

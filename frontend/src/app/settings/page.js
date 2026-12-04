@@ -9,7 +9,8 @@ import {
     IconEye, IconEyeOff, IconBank, IconPlus, IconEdit, IconClose,
     IconWarning, IconCheck, IconSync, IconReceipt
 } from '../components/Icons';
-import { getInstalledPrinters, triggerPrintHtml, generateTestPrintHtml, isElectronRenderer } from '../../lib/printHelper';
+import { getInstalledPrinters, triggerPrintHtml, generateTestPrintHtml, isElectronRenderer, getDevicePrintPrefs, saveDevicePrintPrefs } from '../../lib/printHelper';
+import { getStoredLanServerUrl, setStoredLanServerUrl, getApiBase } from '../../lib/api';
 
 export default function SettingsPage() {
     const dispatch = useDispatch();
@@ -47,6 +48,8 @@ export default function SettingsPage() {
         wa_bill_template: 'السلام علیکم {customer_name} صاحب،\n\nیہ {shop_name} سے آپ کا بل نمبر *{invoice_no}* ہے۔\n\nکل رقم: Rs. {net_amount}\nوصول شدہ: Rs. {paid_amount}\nبقایا واجب الادا رقم: *Rs. {due_amount}*\n\nشکریہ!\n{shop_name}',
         selected_printer: '',
         selected_a4_printer: '',
+        global_server_printer: '',
+        global_server_a4_printer: '',
         silent_print: 'false',
         auto_print_sale: 'false',
         auto_print_format: 'a4',
@@ -62,9 +65,38 @@ export default function SettingsPage() {
 
     // Printer & Silent Print State
     const [printers, setPrinters] = useState([]);
+    const [serverPrinters, setServerPrinters] = useState([]);
     const [detectingPrinters, setDetectingPrinters] = useState(false);
     const [testPrintingThermal, setTestPrintingThermal] = useState(false);
     const [testPrintingA4, setTestPrintingA4] = useState(false);
+
+    // Per-Device Print Preferences (stored locally on THIS device in localStorage)
+    const [devicePrintMode, setDevicePrintMode] = useState('local'); // 'local' | 'server'
+    const [localThermalPrinter, setLocalThermalPrinter] = useState('');
+    const [localA4Printer, setLocalA4Printer] = useState('');
+
+    // LAN Multi-Device Network State
+    const [lanInfo, setLanInfo] = useState(null);
+    const [lanServerInput, setLanServerInput] = useState('');
+    const [copiedLanUrl, setCopiedLanUrl] = useState(false);
+
+    useEffect(() => {
+        const prefs = getDevicePrintPrefs();
+        setDevicePrintMode(prefs.mode || 'local');
+        setLocalThermalPrinter(prefs.localThermalPrinter || '');
+        setLocalA4Printer(prefs.localA4Printer || '');
+        setLanServerInput(getStoredLanServerUrl() || '');
+
+        // Fetch Main Server LAN IP & Global Server Printers
+        fetch('http://localhost:5000/api/network-info')
+            .then(r => r.ok ? r.json() : null)
+            .then(d => { if (d) setLanInfo(d); })
+            .catch(() => { });
+        fetch('http://localhost:5000/api/print/server-printers')
+            .then(r => r.ok ? r.json() : null)
+            .then(d => { if (d && Array.isArray(d.printers)) setServerPrinters(d.printers); })
+            .catch(() => { });
+    }, []);
 
     // Bank Accounts Manager State
     const [bankModalOpen, setBankModalOpen] = useState(false);
@@ -642,6 +674,27 @@ export default function SettingsPage() {
                         <span>Printer &amp; Hardware</span>
                         {settings.silent_print === 'true' && (
                             <span className="w-2 h-2 rounded-full bg-emerald-400" title="Silent Print Active"></span>
+                        )}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setActiveTab('lan');
+                            fetch('http://localhost:5000/api/network-info')
+                                .then(r => r.ok ? r.json() : null)
+                                .then(d => { if (d) setLanInfo(d); })
+                                .catch(() => { });
+                        }}
+                        className={`flex-1 px-3 sm:px-3.5 py-2 rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                            activeTab === 'lan'
+                                ? 'bg-[#0B3B7B] text-white shadow-xs'
+                                : 'text-gray-600 hover:text-gray-900 hover:bg-gray-200/70'
+                        }`}
+                    >
+                        <IconSync className="w-3.5 h-3.5" />
+                        <span>LAN Network</span>
+                        {lanInfo?.primaryIp && lanInfo.primaryIp !== '127.0.0.1' && (
+                            <span className="w-2 h-2 rounded-full bg-emerald-400" title={`LAN Ready: ${lanInfo.lanUrl}`}></span>
                         )}
                     </button>
                 </div>
@@ -1535,6 +1588,120 @@ export default function SettingsPage() {
                         </div>
                     </div>
 
+                    {/* PER-DEVICE PRINT MODE + GLOBAL SERVER PRINTER (LAN MULTI-DEVICE PRINTING) */}
+                    <div className="border border-blue-200 rounded-xl p-4 bg-blue-50/40 space-y-4">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-blue-200/70 pb-2.5">
+                            <div>
+                                <h3 className="text-xs sm:text-sm font-extrabold text-gray-900">
+                                    This Device&apos;s Print Routing &amp; Global Server Printer
+                                </h3>
+                                <p className="text-[11px] text-gray-600">
+                                    Each device can use its own local printer, or print directly to the Main Server PC&apos;s Global Printer over LAN.
+                                </p>
+                            </div>
+                            <span className={`px-2.5 py-1 rounded-lg text-[10.5px] font-black border whitespace-nowrap ${
+                                devicePrintMode === 'server'
+                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                    : 'bg-white text-[#0B3B7B] border-blue-200'
+                            }`}>
+                                {devicePrintMode === 'server' ? 'Mode: Global Server Printer (LAN)' : 'Mode: This Device\'s Own Printer'}
+                            </span>
+                        </div>
+
+                        {/* Print Mode Selector (Saved locally on THIS device only) */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setDevicePrintMode('local');
+                                    saveDevicePrintPrefs({ mode: 'local' });
+                                }}
+                                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                                    devicePrintMode === 'local'
+                                        ? 'bg-white border-[#0B3B7B] ring-2 ring-[#0B3B7B]/20 shadow-xs'
+                                        : 'bg-white/60 border-gray-200 hover:bg-white'
+                                }`}
+                            >
+                                <div className="font-extrabold text-xs text-gray-900 flex items-center justify-between">
+                                    <span>🖨️ Use This Device&apos;s Own Printer (Local)</span>
+                                    {devicePrintMode === 'local' && <span className="text-[10px] font-black text-[#0B3B7B]">ACTIVE</span>}
+                                </div>
+                                <p className="text-[10.5px] text-gray-500 mt-1">
+                                    Prints to the USB / Windows printer installed on THIS computer (independent from other LAN devices).
+                                </p>
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setDevicePrintMode('server');
+                                    saveDevicePrintPrefs({ mode: 'server' });
+                                }}
+                                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                                    devicePrintMode === 'server'
+                                        ? 'bg-white border-emerald-600 ring-2 ring-emerald-500/20 shadow-xs'
+                                        : 'bg-white/60 border-gray-200 hover:bg-white'
+                                }`}
+                            >
+                                <div className="font-extrabold text-xs text-gray-900 flex items-center justify-between">
+                                    <span>🌐 Use Global Server Printer (Main PC)</span>
+                                    {devicePrintMode === 'server' && <span className="text-[10px] font-black text-emerald-700">ACTIVE</span>}
+                                </div>
+                                <p className="text-[10.5px] text-gray-500 mt-1">
+                                    Sends bills/receipts over LAN straight to the Main Server PC&apos;s Global Printer (great for phones, tablets, or PCs without a printer).
+                                </p>
+                            </button>
+                        </div>
+
+                        {/* Global Server Printer Assignment (Stored in Shared DB for all LAN clients) */}
+                        <div className="bg-white rounded-xl border border-gray-200 p-3.5 space-y-2.5">
+                            <div className="flex items-center justify-between">
+                                <span className="font-extrabold text-xs text-gray-900">
+                                    Global Server Printer Configuration (Main Server PC)
+                                </span>
+                                <span className="text-[10px] font-bold text-gray-500">
+                                    Shared across all LAN devices in Server Mode
+                                </span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label className="block font-bold text-[11px] text-gray-700 mb-1">
+                                        Global Server Thermal Printer
+                                    </label>
+                                    <select
+                                        value={settings.global_server_printer || ''}
+                                        onChange={(e) => setSettings({ ...settings, global_server_printer: e.target.value })}
+                                        className="w-full p-2 border border-gray-300 rounded-lg font-bold text-xs bg-white text-gray-900 outline-none focus:border-[#0B3B7B]"
+                                    >
+                                        <option value="">Use Main PC&apos;s Default Thermal Printer</option>
+                                        {(serverPrinters.length > 0 ? serverPrinters : printers).map((p, idx) => (
+                                            <option key={idx} value={p.name}>
+                                                {p.name} {p.isDefault ? '— (Server Default)' : ''}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block font-bold text-[11px] text-gray-700 mb-1">
+                                        Global Server A4 Printer
+                                    </label>
+                                    <select
+                                        value={settings.global_server_a4_printer || ''}
+                                        onChange={(e) => setSettings({ ...settings, global_server_a4_printer: e.target.value })}
+                                        className="w-full p-2 border border-gray-300 rounded-lg font-bold text-xs bg-white text-gray-900 outline-none focus:border-[#0B3B7B]"
+                                    >
+                                        <option value="">Use Main PC&apos;s Default A4 Printer</option>
+                                        {(serverPrinters.length > 0 ? serverPrinters : printers).map((p, idx) => (
+                                            <option key={idx} value={p.name}>
+                                                {p.name} {p.isDefault ? '— (Server Default)' : ''}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
                     {/* PRINTER SETTINGS GRID */}
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                         {/* CARD 1: TARGET THERMAL PRINTER SELECTION */}
@@ -1556,8 +1723,12 @@ export default function SettingsPage() {
                             </div>
 
                             <select
-                                value={settings.selected_printer || ''}
-                                onChange={(e) => setSettings({ ...settings, selected_printer: e.target.value })}
+                                value={localThermalPrinter || settings.selected_printer || ''}
+                                onChange={(e) => {
+                                    setLocalThermalPrinter(e.target.value);
+                                    saveDevicePrintPrefs({ localThermalPrinter: e.target.value });
+                                    setSettings({ ...settings, selected_printer: e.target.value });
+                                }}
                                 className="w-full p-2.5 border border-gray-300 rounded-lg font-bold text-xs bg-white text-gray-900 focus:ring-1 focus:ring-gray-900 outline-none"
                             >
                                 <option value="">Auto-Detect Thermal Printer (e.g. POS-80)</option>
@@ -1599,8 +1770,12 @@ export default function SettingsPage() {
                             </label>
 
                             <select
-                                value={settings.selected_a4_printer || ''}
-                                onChange={(e) => setSettings({ ...settings, selected_a4_printer: e.target.value })}
+                                value={localA4Printer || settings.selected_a4_printer || ''}
+                                onChange={(e) => {
+                                    setLocalA4Printer(e.target.value);
+                                    saveDevicePrintPrefs({ localA4Printer: e.target.value });
+                                    setSettings({ ...settings, selected_a4_printer: e.target.value });
+                                }}
                                 className="w-full p-2.5 border border-gray-300 rounded-lg font-bold text-xs bg-white text-gray-900 focus:ring-1 focus:ring-gray-900 outline-none"
                             >
                                 <option value="">Default Windows Printer (System Default A4)</option>
@@ -1883,6 +2058,170 @@ export default function SettingsPage() {
                         </button>
                     </div>
                 </form>
+            )}
+
+            {/* TAB 4: LAN MULTI-DEVICE NETWORKING */}
+            {activeTab === 'lan' && (
+                <div className="bg-white rounded-xl border border-gray-200 shadow-2xs p-4 sm:p-6 space-y-5">
+                    {/* Header Banner */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-4">
+                        <div>
+                            <h2 className="text-sm sm:text-base font-extrabold text-gray-900 flex items-center gap-2">
+                                <span>🌐</span>
+                                <span>LAN Multi-Device Network Setup</span>
+                            </h2>
+                            <p className="text-xs text-gray-500 mt-0.5">
+                                Connect multiple PCs, laptops, tablets, and phones on the same Wi-Fi/router to share one live database in real time.
+                            </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2.5 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono font-bold text-[11px] rounded-lg">
+                                Active API: {getApiBase()}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    fetch('http://localhost:5000/api/network-info')
+                                        .then(r => r.ok ? r.json() : null)
+                                        .then(d => { if (d) setLanInfo(d); })
+                                        .catch(() => { });
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-gray-700 bg-gray-50 hover:bg-gray-100 border border-gray-200 rounded-lg cursor-pointer"
+                            >
+                                <IconRefresh className="w-3 h-3" />
+                                <span>Refresh IP</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Main Grid: Server QR + Secondary Client PC Connection */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        {/* CARD 1: MAIN SERVER PC LAN ACCESS & QR CODE */}
+                        <div className="border border-blue-200 rounded-xl p-4 bg-blue-50/40 space-y-3">
+                            <div className="flex items-center justify-between">
+                                <span className="text-xs font-extrabold text-[#0B3B7B] uppercase tracking-wider">
+                                    1. Open on Phones, Tablets &amp; Laptops (Zero Install)
+                                </span>
+                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${lanInfo?.hasServerPrinterBridge ? 'bg-emerald-100 text-emerald-800 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200'}`}>
+                                    {lanInfo?.hasServerPrinterBridge ? 'Global Printer Ready' : 'Standalone Mode'}
+                                </span>
+                            </div>
+
+                            <div className="bg-white p-4 rounded-xl border border-blue-200/80 flex flex-col sm:flex-row items-center gap-4">
+                                {lanInfo?.lanUrl ? (
+                                    <div className="p-2 bg-white border border-gray-200 rounded-xl shrink-0 shadow-2xs">
+                                        <QRCodeSVG value={lanInfo.lanUrl} size={110} />
+                                    </div>
+                                ) : (
+                                    <div className="w-[126px] h-[126px] rounded-xl bg-gray-100 border border-dashed border-gray-300 flex items-center justify-center text-[11px] text-gray-400 font-bold text-center p-2 shrink-0">
+                                        Detecting LAN IP...
+                                    </div>
+                                )}
+                                <div className="min-w-0 flex-1 space-y-2 text-center sm:text-left">
+                                    <div className="text-[11px] font-bold text-gray-600">
+                                        Main Server PC ({lanInfo?.hostname || 'This Computer'})
+                                    </div>
+                                    <div className="font-mono font-black text-sm text-gray-900 break-all bg-slate-50 px-3 py-2 rounded-lg border border-gray-200">
+                                        {lanInfo?.lanUrl || 'http://<SERVER-IP>:5000'}
+                                    </div>
+                                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                if (lanInfo?.lanUrl && navigator.clipboard) {
+                                                    navigator.clipboard.writeText(lanInfo.lanUrl);
+                                                    setCopiedLanUrl(true);
+                                                    setTimeout(() => setCopiedLanUrl(false), 1800);
+                                                }
+                                            }}
+                                            className="px-3 py-1.5 bg-[#0B3B7B] hover:bg-[#072B5C] text-white rounded-lg text-xs font-bold cursor-pointer"
+                                        >
+                                            {copiedLanUrl ? 'Copied ✓' : 'Copy LAN URL'}
+                                        </button>
+                                        <span className="text-[11px] text-gray-500">Scan QR code with phone camera</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {lanInfo?.ips && lanInfo.ips.length > 1 && (
+                                <div className="text-[11px] text-gray-600 bg-white/80 rounded-lg p-2.5 border border-gray-200">
+                                    <span className="font-bold text-gray-800 block mb-1">All Detected LAN IPv4 Addresses:</span>
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {lanInfo.ips.map((ip, idx) => (
+                                            <span key={idx} className="px-2 py-0.5 bg-slate-100 border border-slate-200 rounded font-mono text-[10.5px] font-bold text-gray-800">
+                                                {ip.interface}: {ip.address}
+                                            </span>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* CARD 2: CONNECT SECONDARY DESKTOP PC TO MAIN SERVER */}
+                        <div className="border border-gray-200 rounded-xl p-4 bg-gray-50/60 space-y-3 flex flex-col justify-between">
+                            <div className="space-y-2.5">
+                                <span className="text-xs font-extrabold text-gray-900 uppercase tracking-wider block">
+                                    2. Secondary Cashier PC (Client Mode)
+                                </span>
+                                <p className="text-xs text-gray-600 leading-relaxed">
+                                    If you install this desktop app on a <strong>2nd Cashier PC</strong>, enter the <strong>Main Server PC&apos;s IP address</strong> below so both PCs share the exact same live sales, stock, and customer ledgers. Leave blank on the Main Server PC.
+                                </p>
+
+                                <div className="bg-white p-3.5 rounded-xl border border-gray-200 space-y-2.5">
+                                    <label className="block font-bold text-gray-800 text-xs">
+                                        Main Server PC IP Address or URL
+                                    </label>
+                                    <div className="flex flex-col sm:flex-row gap-2">
+                                        <input
+                                            type="text"
+                                            value={lanServerInput}
+                                            onChange={(e) => setLanServerInput(e.target.value)}
+                                            placeholder="e.g. 192.168.1.19 (blank = This PC is Server)"
+                                            className="flex-1 p-2.5 border border-gray-300 rounded-lg font-mono text-xs font-bold text-gray-900 outline-none focus:border-[#0B3B7B]"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setStoredLanServerUrl(lanServerInput);
+                                                window.location.reload();
+                                            }}
+                                            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-xs cursor-pointer whitespace-nowrap"
+                                        >
+                                            Apply &amp; Reload
+                                        </button>
+                                        {lanServerInput && (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setLanServerInput('');
+                                                    setStoredLanServerUrl('');
+                                                    window.location.reload();
+                                                }}
+                                                className="px-3 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg font-bold text-xs cursor-pointer"
+                                            >
+                                                Reset
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-[11px] text-amber-950 space-y-1">
+                                <div className="font-extrabold">🖨️ Per-Device &amp; Global Server Printer:</div>
+                                <p>
+                                    Each LAN device can print to <strong>its own local printer</strong> OR to the <strong>Main Server PC&apos;s Global Printer</strong>. Configure print routing anytime under{' '}
+                                    <button
+                                        type="button"
+                                        onClick={() => { setActiveTab('printer'); fetchPrinters(); }}
+                                        className="font-extrabold underline text-[#0B3B7B] cursor-pointer"
+                                    >
+                                        Printer &amp; Hardware
+                                    </button>.
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
             )}
 
 

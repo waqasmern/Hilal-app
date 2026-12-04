@@ -212,12 +212,56 @@ export default function CustomersPage() {
     const [creditNoteModalOpen, setCreditNoteModalOpen] = useState(false);
     const [selectedReturnIdForCreditNote, setSelectedReturnIdForCreditNote] = useState(null);
 
-    const handleDownloadStatementPdf = async (customer) => {
+    // Statement Period Filter (Full | Weekly | Monthly | Custom) for viewing, PDF download, and WhatsApp send
+    const [statementPeriod, setStatementPeriod] = useState('full');
+    const [statementStartDate, setStatementStartDate] = useState('');
+    const [statementEndDate, setStatementEndDate] = useState('');
+
+    const getStatementDateRange = (period = statementPeriod, customStart = statementStartDate, customEnd = statementEndDate) => {
+        const pad = (n) => String(n).padStart(2, '0');
+        const fmtYMD = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        const today = new Date();
+        const todayStr = fmtYMD(today);
+
+        if (period === 'weekly') {
+            const weekAgo = new Date(today);
+            weekAgo.setDate(today.getDate() - 6);
+            return { startDate: fmtYMD(weekAgo), endDate: todayStr, label: 'Weekly', fileTag: 'Weekly' };
+        }
+        if (period === 'monthly') {
+            const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+            return { startDate: fmtYMD(monthStart), endDate: todayStr, label: 'Monthly', fileTag: 'Monthly' };
+        }
+        if (period === 'custom') {
+            return {
+                startDate: customStart || '',
+                endDate: customEnd || todayStr,
+                label: 'Custom',
+                fileTag: customStart ? `${customStart}_to_${customEnd || todayStr}` : 'Custom'
+            };
+        }
+        return { startDate: '', endDate: '', label: 'Full', fileTag: 'Full' };
+    };
+
+    const handleDownloadStatementPdf = async (customer, overridePeriod = null) => {
         const cust = customer || selectedCustomer;
         if (!cust || !cust.id) return;
+
+        // Only apply date range filter when downloading from the open ledger modal for this customer (or explicit override)
+        const activePeriod = overridePeriod || (selectedCustomer?.id === cust.id ? statementPeriod : 'full');
+        const range = getStatementDateRange(activePeriod, statementStartDate, statementEndDate);
+        if (activePeriod === 'custom' && range.startDate && range.endDate && range.startDate > range.endDate) {
+            showAlert('Start Date cannot be after End Date.', 'warning', 'Invalid Date Range');
+            return;
+        }
+
         setDownloadingStatement(true);
         try {
-            const res = await fetch(apiUrl(`/api/customers/${cust.id}/statement-pdf?_t=${Date.now()}`), {
+            const qp = new URLSearchParams({ _t: String(Date.now()) });
+            if (range.startDate) qp.set('startDate', range.startDate);
+            if (range.endDate) qp.set('endDate', range.endDate);
+
+            const res = await fetch(apiUrl(`/api/customers/${cust.id}/statement-pdf?${qp.toString()}`), {
                 cache: 'no-store'
             });
             if (!res.ok) {
@@ -232,12 +276,12 @@ export default function CustomersPage() {
             const pad = (n) => String(n).padStart(2, '0');
             const timestamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
             const safeCustName = (cust.name || 'Customer').replace(/[^a-zA-Z0-9_-]/g, '_');
-            link.setAttribute('download', `${safeCustName}_Statement_${timestamp}.pdf`);
+            link.setAttribute('download', `${safeCustName}_${range.fileTag}_Statement_${timestamp}.pdf`);
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
             window.URL.revokeObjectURL(blobUrl);
-            showAlert(`Customer Statement PDF for "${cust.name}" downloaded successfully!`, 'success', 'Statement Downloaded');
+            showAlert(`${range.label} Customer Statement PDF for "${cust.name}" downloaded successfully!`, 'success', 'Statement Downloaded');
         } catch (err) {
             showAlert(err.message, 'error', 'Download Error');
         } finally {
@@ -245,7 +289,7 @@ export default function CustomersPage() {
         }
     };
 
-    const handleSendWhatsAppPdf = async (customer) => {
+    const handleSendWhatsAppPdf = async (customer, overridePeriod = null) => {
         const cust = customer || selectedCustomer;
         if (!cust) return;
         const phone = (cust.mobile && String(cust.mobile).trim()) ||
@@ -256,6 +300,14 @@ export default function CustomersPage() {
             showAlert('This customer does not have a phone number saved.', 'error', 'Missing Phone Number');
             return;
         }
+
+        const activePeriod = overridePeriod || (selectedCustomer?.id === cust.id ? statementPeriod : 'full');
+        const range = getStatementDateRange(activePeriod, statementStartDate, statementEndDate);
+        if (activePeriod === 'custom' && range.startDate && range.endDate && range.startDate > range.endDate) {
+            showAlert('Start Date cannot be after End Date.', 'warning', 'Invalid Date Range');
+            return;
+        }
+
         setWaSending(true);
         try {
             const token = localStorage.getItem('token');
@@ -263,7 +315,8 @@ export default function CustomersPage() {
             if (token && token !== 'null' && token !== 'undefined') headers['Authorization'] = `Bearer ${token}`;
 
             const rawName = (cust.business_name || cust.name || 'Customer').trim().replace(/[^a-zA-Z0-9_-]/g, '');
-            const cleanFileName = `statement_${rawName || 'Account'}.pdf`;
+            const periodSuffix = activePeriod === 'full' ? '' : `_${range.fileTag}`;
+            const cleanFileName = `statement_${rawName || 'Account'}${periodSuffix}.pdf`;
 
             const res = await fetch(apiUrl('/api/whatsapp/send-pdf'), {
                 method: 'POST',
@@ -272,12 +325,14 @@ export default function CustomersPage() {
                     customer_id: cust.id,
                     phone: phone,
                     file_name: cleanFileName,
-                    custom_ledger: ledger && ledger.length > 0 && selectedCustomer?.id === cust.id ? ledger : null
+                    start_date: range.startDate || null,
+                    end_date: range.endDate || null,
+                    custom_ledger: (!range.startDate && !range.endDate && ledger && ledger.length > 0 && selectedCustomer?.id === cust.id) ? ledger : null
                 })
             });
             const data = await res.json();
             if (res.ok) {
-                showAlert(`Statement PDF successfully sent to ${cust.name} (${phone}) via WhatsApp!`, 'success', 'WhatsApp Statement Sent');
+                showAlert(`${range.label} Statement PDF successfully sent to ${cust.name} (${phone}) via WhatsApp!`, 'success', 'WhatsApp Statement Sent');
             } else {
                 showAlert(data.error || 'Failed to send WhatsApp statement', 'error', 'WhatsApp Error');
             }
@@ -849,6 +904,9 @@ export default function CustomersPage() {
             setSelectedCustomer(customer);
             setLedgerModalOpen(true);
             setActiveLedgerTab('statement');
+            setStatementPeriod('full');
+            setStatementStartDate('');
+            setStatementEndDate('');
             setPaymentData({
                 amount: customer.balance > 0 ? String(customer.balance) : '',
                 payment_method: 'cash',
@@ -2922,109 +2980,242 @@ export default function CustomersPage() {
                                         Loading customer ledger records...
                                     </div>
                                 ) : activeLedgerTab === 'statement' ? (
-                                    /* TAB 1: STATEMENT TABLE */
-                                    <div className="overflow-x-auto w-full border border-gray-200 rounded-xl">
-                                        <table className="w-full text-left text-sm border-collapse min-w-[680px]">
-                                            <thead>
-                                                <tr className="bg-gray-50 border-b border-gray-200 text-gray-700 font-extrabold uppercase tracking-wider text-xs">
-                                                    <th className="p-3">Date</th>
-                                                    <th className="p-3 min-w-[190px]">Description / Voucher</th>
-                                                    <th className="p-3 text-center">Type</th>
-                                                    <th className="p-3 text-right">Purchase (Debit+)</th>
-                                                    <th className="p-3 text-right">Payment / Return (Credit-)</th>
-                                                    <th className="p-3 text-right">Running Due Balance</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody className="divide-y divide-gray-100">
-                                                {ledger.length === 0 ? (
-                                                    <tr>
-                                                        <td colSpan={6} className="py-8 text-center text-gray-400 text-sm">
-                                                            No transactions recorded yet for this customer.
-                                                        </td>
-                                                    </tr>
-                                                ) : (
-                                                    ledger.map((row) => (
-                                                        <tr key={row.id} className="hover:bg-slate-100/20">
-                                                            <td className="p-3 text-gray-700 font-mono text-xs sm:text-sm font-medium">
-                                                                {formatOnlyDate(row.payment_date || row.created_at)}
-                                                            </td>
-                                                            <td className="p-3 font-bold text-gray-900 text-sm">
-                                                                {row.description}
-                                                                {row.type !== 'return' && row.payment_method && row.payment_method !== 'credit_note' && (
-                                                                    <span className="text-xs text-gray-500 font-normal ml-1.5">
-                                                                        ({row.payment_method})
-                                                                    </span>
-                                                                )}
-                                                                {row.type === 'return' && (
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => {
-                                                                            const retId = row.return_id || Number(row.description?.match(/Sales Return #(\d+)/)?.[1] || null);
-                                                                            if (retId) {
-                                                                                setSelectedReturnIdForCreditNote(retId);
-                                                                                setCreditNoteModalOpen(true);
-                                                                            }
-                                                                        }}
-                                                                        className="text-xs text-purple-700 font-extrabold ml-1.5 px-2.5 py-0.5 rounded-md bg-purple-50 hover:bg-purple-100 border border-purple-200 inline-flex items-center gap-1 cursor-pointer transition-all hover:scale-105"
-                                                                        title="View Official Credit Note PDF, Print & Send WhatsApp"
-                                                                    >
-                                                                        <IconReceipt className="w-3.5 h-3.5 text-purple-600" />
-                                                                        <span>Credit Note PDF</span>
-                                                                    </button>
-                                                                )}
-                                                            </td>
-                                                            <td className="p-3 text-center">
-                                                                <span className={`px-2.5 py-1 rounded-md text-xs font-bold ${row.type === 'charge'
-                                                                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                                                    : row.type === 'return'
-                                                                        ? (row.payment_method === 'cash' || row.description?.includes('Cash Refund') || row.is_cash_refund
-                                                                            ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                                                                            : 'bg-purple-50 text-purple-700 border border-purple-200')
-                                                                        : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                                                    }`}>
-                                                                    {row.type === 'charge'
-                                                                        ? 'Invoice Bill'
-                                                                        : (row.type === 'return'
-                                                                            ? (row.payment_method === 'cash' || row.description?.includes('Cash Refund') || row.is_cash_refund ? 'Cash Refund' : 'Sales Return')
-                                                                            : 'Payment')}
-                                                                </span>
-                                                            </td>
-                                                            <td className="p-3 text-right font-bold text-rose-600 font-mono text-sm">
-                                                                {row.type === 'charge' ? `Rs. ${Number(row.amount || 0).toLocaleString()}` : '-'}
-                                                            </td>
-                                                            <td className="p-3 text-right font-bold font-mono text-sm">
-                                                                {row.type === 'payment' ? (
-                                                                    <span className="text-emerald-700">Rs. {Number(row.amount || 0).toLocaleString()}</span>
-                                                                ) : row.type === 'return' ? (
-                                                                    row.payment_method === 'cash' || row.description?.includes('Cash Refund') || row.is_cash_refund ? (
-                                                                        <div className="text-right">
-                                                                            <span className="text-blue-700 font-bold">Rs. {Number(row.amount || 0).toLocaleString()}</span>
-                                                                            <span className="block text-[11px] font-sans text-blue-600 font-medium">(Paid in Cash)</span>
-                                                                        </div>
-                                                                    ) : (
-                                                                        <span className="text-purple-700 font-bold">Rs. {Number(row.amount || 0).toLocaleString()}</span>
-                                                                    )
-                                                                ) : '-'}
-                                                            </td>
-                                                            <td className="p-3 text-right font-black text-gray-900 font-mono text-sm">
-                                                                Rs. {Number(row.running_balance || 0).toLocaleString()}
-                                                            </td>
-                                                        </tr>
-                                                    ))
-                                                )}
-                                            </tbody>
-                                            {ledger.length > 0 && (
-                                                <tfoot>
-                                                    <tr className="bg-gray-50/90 border-t-2 border-gray-300 font-extrabold text-sm">
-                                                        <td colSpan={3} className="p-3 text-gray-900">Total Account Summary</td>
-                                                        <td className="p-3 text-right text-rose-600 font-mono">Rs. {Math.round(totalBilled).toLocaleString()}</td>
-                                                        <td className="p-3 text-right text-emerald-700 font-mono">Rs. {Math.round(totalCreditsApplied).toLocaleString()}</td>
-                                                        <td className="p-3 text-right text-gray-900 font-black font-mono text-base">Rs. {Math.round(currentBalance).toLocaleString()}</td>
-                                                    </tr>
-                                                </tfoot>
-                                            )}
-                                        </table>
-                                    </div>
+                                    /* TAB 1: STATEMENT TABLE WITH FULL / WEEKLY / MONTHLY / CUSTOM FILTER */
+                                    (() => {
+                                        const activeRange = getStatementDateRange(statementPeriod, statementStartDate, statementEndDate);
+                                        const isFiltered = !!(activeRange.startDate || activeRange.endDate);
+                                        let filteredRows = ledger;
+                                        let periodBilled = totalBilled;
+                                        let periodCredits = totalCreditsApplied;
+                                        let periodClosingBal = currentBalance;
+
+                                        if (isFiltered) {
+                                            let run = 0;
+                                            let openingBal = 0;
+                                            let closingBal = 0;
+                                            const list = [];
+                                            (ledger || []).forEach(entry => {
+                                                const amt = parseFloat(entry.amount) || 0;
+                                                const isCashRef = entry.is_cash_refund !== undefined
+                                                    ? entry.is_cash_refund
+                                                    : (entry.type === 'return' && (entry.payment_method === 'cash' || (entry.description && entry.description.includes('Cash Refund'))));
+                                                if (entry.type === 'charge' || entry.type === 'opening_balance') run += amt;
+                                                else if (entry.type === 'payment' || (entry.type === 'return' && !isCashRef)) run -= amt;
+
+                                                const rawD = String(entry.payment_date || entry.created_at || '').trim();
+                                                const ymdMatch = rawD.match(/(\d{4}-\d{2}-\d{2})/);
+                                                const entryYMD = ymdMatch ? ymdMatch[1] : toYMD(rawD);
+
+                                                if (activeRange.startDate && entryYMD && entryYMD < activeRange.startDate) {
+                                                    openingBal = run;
+                                                    closingBal = run;
+                                                    return;
+                                                }
+                                                if (activeRange.endDate && entryYMD && entryYMD > activeRange.endDate) {
+                                                    return;
+                                                }
+                                                closingBal = run;
+                                                list.push({ ...entry, running_balance: run, is_cash_refund: isCashRef });
+                                            });
+                                            if (activeRange.startDate && openingBal !== 0) {
+                                                list.unshift({
+                                                    id: 'opening-bf',
+                                                    payment_date: activeRange.startDate,
+                                                    created_at: activeRange.startDate,
+                                                    type: 'opening_balance',
+                                                    amount: openingBal,
+                                                    description: 'Balance Brought Forward',
+                                                    running_balance: openingBal,
+                                                    is_cash_refund: false
+                                                });
+                                            }
+                                            filteredRows = list;
+                                            periodBilled = list.reduce((s, r) => s + ((r.type === 'charge' || r.type === 'opening_balance') ? (parseFloat(r.amount) || 0) : 0), 0);
+                                            periodCredits = list.reduce((s, r) => s + ((r.type === 'payment' || (r.type === 'return' && !r.is_cash_refund)) ? (parseFloat(r.amount) || 0) : 0), 0);
+                                            periodClosingBal = closingBal;
+                                        }
+
+                                        return (
+                                            <div className="space-y-3">
+                                                {/* STATEMENT PERIOD SELECTOR BAR (Applies to View, PDF Download & Send WA PDF) */}
+                                                <div className="flex flex-wrap items-center justify-between gap-2.5 bg-slate-50 border border-gray-200 rounded-xl px-3 py-2.5">
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        <span className="text-[11px] font-extrabold text-gray-600 uppercase tracking-wider mr-1 flex items-center gap-1">
+                                                            <IconCalendar className="w-3.5 h-3.5 text-[#0B3B7B]" />
+                                                            <span>Statement Period:</span>
+                                                        </span>
+                                                        {[
+                                                            { id: 'full', label: 'Full Statement' },
+                                                            { id: 'weekly', label: 'Weekly' },
+                                                            { id: 'monthly', label: 'Monthly' },
+                                                            { id: 'custom', label: 'Custom Date' }
+                                                        ].map(opt => (
+                                                            <button
+                                                                key={opt.id}
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setStatementPeriod(opt.id);
+                                                                    if (opt.id === 'custom' && !statementStartDate) {
+                                                                        const now = new Date();
+                                                                        const mStart = new Date(now.getFullYear(), now.getMonth(), 1);
+                                                                        setStatementStartDate(toYMD(mStart));
+                                                                        setStatementEndDate(toYMD(now));
+                                                                    }
+                                                                }}
+                                                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer border ${
+                                                                    statementPeriod === opt.id
+                                                                        ? 'bg-[#0B3B7B] text-white border-[#0B3B7B] shadow-2xs'
+                                                                        : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-100'
+                                                                }`}
+                                                            >
+                                                                {opt.label}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+
+                                                    {statementPeriod === 'custom' ? (
+                                                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                                                            <div className="flex items-center gap-1">
+                                                                <span className="text-[10.5px] font-bold text-gray-500">From:</span>
+                                                                <input
+                                                                    type="date"
+                                                                    value={statementStartDate}
+                                                                    onChange={(e) => setStatementStartDate(e.target.value)}
+                                                                    className="px-2 py-1 border border-gray-300 rounded-lg bg-white text-xs font-mono font-bold text-gray-900 focus:border-[#0B3B7B] outline-none"
+                                                                />
+                                                            </div>
+                                                            <div className="flex items-center gap-1">
+                                                                <span className="text-[10.5px] font-bold text-gray-500">To:</span>
+                                                                <input
+                                                                    type="date"
+                                                                    value={statementEndDate}
+                                                                    onChange={(e) => setStatementEndDate(e.target.value)}
+                                                                    className="px-2 py-1 border border-gray-300 rounded-lg bg-white text-xs font-mono font-bold text-gray-900 focus:border-[#0B3B7B] outline-none"
+                                                                />
+                                                            </div>
+                                                        </div>
+                                                    ) : isFiltered ? (
+                                                        <span className="text-[11px] font-mono font-bold text-[#0B3B7B] bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-lg">
+                                                            {activeRange.startDate} → {activeRange.endDate}
+                                                        </span>
+                                                    ) : (
+                                                        <span className="text-[11px] font-semibold text-gray-500">
+                                                            All transactions • PDF &amp; WhatsApp follow selected period
+                                                        </span>
+                                                    )}
+                                                </div>
+
+                                                <div className="overflow-x-auto w-full border border-gray-200 rounded-xl">
+                                                    <table className="w-full text-left text-sm border-collapse min-w-[680px]">
+                                                        <thead>
+                                                            <tr className="bg-gray-50 border-b border-gray-200 text-gray-700 font-extrabold uppercase tracking-wider text-xs">
+                                                                <th className="p-3">Date</th>
+                                                                <th className="p-3 min-w-[190px]">Description / Voucher</th>
+                                                                <th className="p-3 text-center">Type</th>
+                                                                <th className="p-3 text-right">Purchase (Debit+)</th>
+                                                                <th className="p-3 text-right">Payment / Return (Credit-)</th>
+                                                                <th className="p-3 text-right">Running Due Balance</th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody className="divide-y divide-gray-100">
+                                                            {filteredRows.length === 0 ? (
+                                                                <tr>
+                                                                    <td colSpan={6} className="py-8 text-center text-gray-400 text-sm">
+                                                                        {isFiltered ? 'No transactions found in the selected date range.' : 'No transactions recorded yet for this customer.'}
+                                                                    </td>
+                                                                </tr>
+                                                            ) : (
+                                                                filteredRows.map((row) => (
+                                                                    <tr key={row.id} className={`hover:bg-slate-100/20 ${row.type === 'opening_balance' ? 'bg-amber-50/60' : ''}`}>
+                                                                        <td className="p-3 text-gray-700 font-mono text-xs sm:text-sm font-medium">
+                                                                            {formatOnlyDate(row.payment_date || row.created_at)}
+                                                                        </td>
+                                                                        <td className="p-3 font-bold text-gray-900 text-sm">
+                                                                            {row.description}
+                                                                            {row.type !== 'return' && row.type !== 'opening_balance' && row.payment_method && row.payment_method !== 'credit_note' && (
+                                                                                <span className="text-xs text-gray-500 font-normal ml-1.5">
+                                                                                    ({row.payment_method})
+                                                                                </span>
+                                                                            )}
+                                                                            {row.type === 'return' && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => {
+                                                                                        const retId = row.return_id || Number(row.description?.match(/Sales Return #(\d+)/)?.[1] || null);
+                                                                                        if (retId) {
+                                                                                            setSelectedReturnIdForCreditNote(retId);
+                                                                                            setCreditNoteModalOpen(true);
+                                                                                        }
+                                                                                    }}
+                                                                                    className="text-xs text-purple-700 font-extrabold ml-1.5 px-2.5 py-0.5 rounded-md bg-purple-50 hover:bg-purple-100 border border-purple-200 inline-flex items-center gap-1 cursor-pointer transition-all hover:scale-105"
+                                                                                    title="View Official Credit Note PDF, Print & Send WhatsApp"
+                                                                                >
+                                                                                    <IconReceipt className="w-3.5 h-3.5 text-purple-600" />
+                                                                                    <span>Credit Note PDF</span>
+                                                                                </button>
+                                                                            )}
+                                                                        </td>
+                                                                        <td className="p-3 text-center">
+                                                                            <span className={`px-2.5 py-1 rounded-md text-xs font-bold ${row.type === 'opening_balance'
+                                                                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                                                                : row.type === 'charge'
+                                                                                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                                                                    : row.type === 'return'
+                                                                                        ? (row.payment_method === 'cash' || row.description?.includes('Cash Refund') || row.is_cash_refund
+                                                                                            ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                                                                                            : 'bg-purple-50 text-purple-700 border border-purple-200')
+                                                                                        : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                                                                }`}>
+                                                                                {row.type === 'opening_balance'
+                                                                                    ? 'Opening Bal'
+                                                                                    : row.type === 'charge'
+                                                                                        ? 'Invoice Bill'
+                                                                                        : (row.type === 'return'
+                                                                                            ? (row.payment_method === 'cash' || row.description?.includes('Cash Refund') || row.is_cash_refund ? 'Cash Refund' : 'Sales Return')
+                                                                                            : 'Payment')}
+                                                                            </span>
+                                                                        </td>
+                                                                        <td className="p-3 text-right font-bold text-rose-600 font-mono text-sm">
+                                                                            {(row.type === 'charge' || row.type === 'opening_balance') ? `Rs. ${Number(row.amount || 0).toLocaleString()}` : '-'}
+                                                                        </td>
+                                                                        <td className="p-3 text-right font-bold font-mono text-sm">
+                                                                            {row.type === 'payment' ? (
+                                                                                <span className="text-emerald-700">Rs. {Number(row.amount || 0).toLocaleString()}</span>
+                                                                            ) : row.type === 'return' ? (
+                                                                                row.payment_method === 'cash' || row.description?.includes('Cash Refund') || row.is_cash_refund ? (
+                                                                                    <div className="text-right">
+                                                                                        <span className="text-blue-700 font-bold">Rs. {Number(row.amount || 0).toLocaleString()}</span>
+                                                                                        <span className="block text-[11px] font-sans text-blue-600 font-medium">(Paid in Cash)</span>
+                                                                                    </div>
+                                                                                ) : (
+                                                                                    <span className="text-purple-700 font-bold">Rs. {Number(row.amount || 0).toLocaleString()}</span>
+                                                                                )
+                                                                            ) : '-'}
+                                                                        </td>
+                                                                        <td className="p-3 text-right font-black text-gray-900 font-mono text-sm">
+                                                                            Rs. {Number(row.running_balance || 0).toLocaleString()}
+                                                                        </td>
+                                                                    </tr>
+                                                                ))
+                                                            )}
+                                                        </tbody>
+                                                        {filteredRows.length > 0 && (
+                                                            <tfoot>
+                                                                <tr className="bg-gray-50/90 border-t-2 border-gray-300 font-extrabold text-sm">
+                                                                    <td colSpan={3} className="p-3 text-gray-900">
+                                                                        {isFiltered ? `${activeRange.label} Statement Summary` : 'Total Account Summary'}
+                                                                    </td>
+                                                                    <td className="p-3 text-right text-rose-600 font-mono">Rs. {Math.round(periodBilled).toLocaleString()}</td>
+                                                                    <td className="p-3 text-right text-emerald-700 font-mono">Rs. {Math.round(periodCredits).toLocaleString()}</td>
+                                                                    <td className="p-3 text-right text-gray-900 font-black font-mono text-base">Rs. {Math.round(periodClosingBal).toLocaleString()}</td>
+                                                                </tr>
+                                                            </tfoot>
+                                                        )}
+                                                    </table>
+                                                </div>
+                                            </div>
+                                        );
+                                    })()
                                 ) : activeLedgerTab === 'bills' ? (
                                     /* TAB 2: INVOICES & BILLS TABLE */
                                     <div className="space-y-3">

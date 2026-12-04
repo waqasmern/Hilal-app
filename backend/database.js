@@ -120,6 +120,7 @@ function initializeDatabase() {
             reorder_level REAL DEFAULT 15,
             is_loose_allowed INTEGER DEFAULT 0,
             current_stock REAL DEFAULT 0,
+            expiry_date TEXT,
             is_deleted INTEGER DEFAULT 0,
             created_at DATETIME DEFAULT (datetime('now', 'localtime')),
             FOREIGN KEY (product_id) REFERENCES products(id),
@@ -545,6 +546,7 @@ function initializeDatabase() {
         db.run(`CREATE INDEX IF NOT EXISTS idx_cat_parent ON categories(parent_id)`);
         db.run("ALTER TABLE products ADD COLUMN is_essential INTEGER DEFAULT 0", () => { });
         db.run("ALTER TABLE products ADD COLUMN image TEXT", () => { });
+        db.run("ALTER TABLE product_variants ADD COLUMN expiry_date TEXT", () => { });
         db.run(`CREATE INDEX IF NOT EXISTS idx_products_essential ON products(is_essential)`);
         db.run("ALTER TABLE sale_returns ADD COLUMN refund_method TEXT DEFAULT 'credit'", () => { });
         db.run("ALTER TABLE sale_returns ADD COLUMN status TEXT DEFAULT 'completed'", () => { });
