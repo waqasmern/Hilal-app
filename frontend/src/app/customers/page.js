@@ -7,7 +7,7 @@ import CustomModalAlert from '../components/CustomModalAlert';
 import ThermalReceipt from '../components/ThermalReceipt';
 import WholesaleA4InvoiceModal from '../components/WholesaleA4InvoiceModal';
 import CreditNoteModal from '../components/CreditNoteModal';
-import { triggerPrintHtml, generateThermalReceiptHtml, generateWholesaleInvoiceA4Html, truncateItemName, formatPackShort, generateA4PdfBase64, generateA4PdfWithThumbnail, formatSaleBillWhatsAppMessage } from '../../lib/printHelper';
+import { triggerPrintHtml, generateThermalReceiptHtml, generateWholesaleInvoiceA4Html, generateCustomerStatementA4Html, generateStatementThumbnailBase64, truncateItemName, formatPackShort, generateA4PdfBase64, generateA4PdfWithThumbnail, formatSaleBillWhatsAppMessage } from '../../lib/printHelper';
 import { playBarcodeBeep } from '../../lib/barcodeGenerator';
 import { apiUrl } from '../../lib/api';
 import {
@@ -208,6 +208,7 @@ export default function CustomersPage() {
 
     const [waSending, setWaSending] = useState(false);
     const [downloadingStatement, setDownloadingStatement] = useState(false);
+    const [printingStatement, setPrintingStatement] = useState(false);
     const [waCaptureSale, setWaCaptureSale] = useState(null);
     const [creditNoteModalOpen, setCreditNoteModalOpen] = useState(false);
     const [selectedReturnIdForCreditNote, setSelectedReturnIdForCreditNote] = useState(null);
@@ -216,6 +217,22 @@ export default function CustomersPage() {
     const [statementPeriod, setStatementPeriod] = useState('full');
     const [statementStartDate, setStatementStartDate] = useState('');
     const [statementEndDate, setStatementEndDate] = useState('');
+    const [statementIncludeTotal, setStatementIncludeTotal] = useState(true);
+
+    useEffect(() => {
+        try {
+            const saved = localStorage.getItem('hilal_wa_statement_include_total');
+            if (saved !== null) setStatementIncludeTotal(saved !== 'false');
+        } catch { }
+    }, []);
+
+    const toggleStatementIncludeTotal = () => {
+        setStatementIncludeTotal(prev => {
+            const next = !prev;
+            try { localStorage.setItem('hilal_wa_statement_include_total', String(next)); } catch { }
+            return next;
+        });
+    };
 
     const getStatementDateRange = (period = statementPeriod, customStart = statementStartDate, customEnd = statementEndDate) => {
         const pad = (n) => String(n).padStart(2, '0');
@@ -260,6 +277,7 @@ export default function CustomersPage() {
             const qp = new URLSearchParams({ _t: String(Date.now()) });
             if (range.startDate) qp.set('startDate', range.startDate);
             if (range.endDate) qp.set('endDate', range.endDate);
+            if (!statementIncludeTotal) qp.set('includeTotal', 'false');
 
             const res = await fetch(apiUrl(`/api/customers/${cust.id}/statement-pdf?${qp.toString()}`), {
                 cache: 'no-store'
@@ -286,6 +304,87 @@ export default function CustomersPage() {
             showAlert(err.message, 'error', 'Download Error');
         } finally {
             setDownloadingStatement(false);
+        }
+    };
+
+    const handlePrintStatement = async (customer, overridePeriod = null) => {
+        const cust = customer || selectedCustomer;
+        if (!cust || !cust.id) return;
+
+        const activePeriod = overridePeriod || (selectedCustomer?.id === cust.id ? statementPeriod : 'full');
+        const range = getStatementDateRange(activePeriod, statementStartDate, statementEndDate);
+        if (activePeriod === 'custom' && range.startDate && range.endDate && range.startDate > range.endDate) {
+            showAlert('Start Date cannot be after End Date.', 'warning', 'Invalid Date Range');
+            return;
+        }
+
+        setPrintingStatement(true);
+        try {
+            const isFiltered = !!(range.startDate || range.endDate);
+            let rowsToPrint = ledger || [];
+            let closingBal = Number(cust.balance || 0);
+
+            if (isFiltered) {
+                let run = 0;
+                let openingBal = 0;
+                let endBal = 0;
+                const list = [];
+                (ledger || []).forEach(entry => {
+                    const amt = parseFloat(entry.amount) || 0;
+                    const isCashRef = entry.is_cash_refund !== undefined
+                        ? entry.is_cash_refund
+                        : (entry.type === 'return' && (entry.payment_method === 'cash' || (entry.description && entry.description.includes('Cash Refund'))));
+                    if (entry.type === 'charge' || entry.type === 'opening_balance') run += amt;
+                    else if (entry.type === 'payment' || (entry.type === 'return' && !isCashRef)) run -= amt;
+
+                    const rawD = String(entry.payment_date || entry.created_at || '').trim();
+                    const ymdMatch = rawD.match(/(\d{4}-\d{2}-\d{2})/);
+                    const entryYMD = ymdMatch ? ymdMatch[1] : toYMD(rawD);
+
+                    if (range.startDate && entryYMD && entryYMD < range.startDate) {
+                        openingBal = run;
+                        endBal = run;
+                        return;
+                    }
+                    if (range.endDate && entryYMD && entryYMD > range.endDate) {
+                        return;
+                    }
+                    endBal = run;
+                    list.push({ ...entry, running_balance: run, is_cash_refund: isCashRef });
+                });
+                if (range.startDate && openingBal !== 0) {
+                    list.unshift({
+                        id: 'opening-bf',
+                        payment_date: range.startDate,
+                        created_at: range.startDate,
+                        type: 'opening_balance',
+                        amount: openingBal,
+                        description: 'Balance Brought Forward',
+                        running_balance: openingBal,
+                        is_cash_refund: false
+                    });
+                }
+                rowsToPrint = list;
+                closingBal = endBal;
+            }
+
+            const html = generateCustomerStatementA4Html(cust, rowsToPrint, settings || {}, {
+                startDate: range.startDate || null,
+                endDate: range.endDate || null,
+                closingBalance: isFiltered ? closingBal : undefined,
+                includeTotalAmount: statementIncludeTotal
+            });
+
+            const isSilent = settings?.silent_print_a4 === 'true' || settings?.silent_print_a4 === true;
+            await triggerPrintHtml(html, {
+                format: 'a4',
+                silent: isSilent,
+                printerName: settings?.a4_printer || null
+            });
+        } catch (err) {
+            showAlert(err.message || 'Failed to print statement', 'error', 'Print Error');
+        } finally {
+            setPrintingStatement(false);
         }
     };
 
@@ -318,6 +417,19 @@ export default function CustomersPage() {
             const periodSuffix = activePeriod === 'full' ? '' : `_${range.fileTag}`;
             const cleanFileName = `statement_${rawName || 'Account'}${periodSuffix}.pdf`;
 
+            // Generate crisp 480x180 JPEG preview card on client canvas (guaranteed to work in packaged production Electron builds)
+            const fmtThumbDate = (dInput) => {
+                const raw = String(dInput || '').trim();
+                const d = dInput instanceof Date ? dInput : new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T00:00:00` : raw.replace(' ', 'T'));
+                if (isNaN(d.getTime())) return '';
+                const m = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+                return `${String(d.getDate()).padStart(2, '0')}-${m[d.getMonth()]}-${d.getFullYear()}`;
+            };
+            const thumbRangeStr = (range.startDate || range.endDate)
+                ? `${range.startDate ? fmtThumbDate(range.startDate) : fmtThumbDate(new Date())} To ${range.endDate ? fmtThumbDate(range.endDate) : fmtThumbDate(new Date())}`
+                : `${fmtThumbDate(new Date())}`;
+            const thumbnailBase64 = generateStatementThumbnailBase64(settings || {}, cust, thumbRangeStr);
+
             const res = await fetch(apiUrl('/api/whatsapp/send-pdf'), {
                 method: 'POST',
                 headers,
@@ -327,6 +439,8 @@ export default function CustomersPage() {
                     file_name: cleanFileName,
                     start_date: range.startDate || null,
                     end_date: range.endDate || null,
+                    include_total_amount: statementIncludeTotal,
+                    thumbnail_base64: thumbnailBase64,
                     custom_ledger: (!range.startDate && !range.endDate && ledger && ledger.length > 0 && selectedCustomer?.id === cust.id) ? ledger : null
                 })
             });
@@ -411,7 +525,8 @@ export default function CustomersPage() {
 
             const customMsg = formatSaleBillWhatsAppMessage(settings?.wa_bill_template, {
                 ...fullSale,
-                customer_name: fullSale.customer_name || selectedCustomer?.name || 'محترم گاہک'
+                customer_name: fullSale.customer_name || selectedCustomer?.name || 'محترم گاہک',
+                current_customer_balance: fullSale.current_customer_balance ?? selectedCustomer?.balance
             }, settings);
 
             let finalPdfBase64 = pdfBase64;
@@ -2851,10 +2966,30 @@ export default function CustomersPage() {
 
                                     <button
                                         type="button"
+                                        onClick={toggleStatementIncludeTotal}
+                                        className={`px-2 py-1.5 rounded-lg font-bold text-[11px] border transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                                            statementIncludeTotal
+                                                ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                                                : 'bg-gray-100 border-gray-300 text-gray-600 hover:bg-gray-200'
+                                        }`}
+                                        title={statementIncludeTotal
+                                            ? 'ON: Shows Total Account Summary in Statement table, PDF download, Print & WhatsApp. Click to hide.'
+                                            : 'OFF: Hides Total Account Summary in Statement table, PDF download, Print & WhatsApp. Click to show.'}
+                                    >
+                                        <span className={`w-6 h-3.5 rounded-full relative transition-colors inline-flex items-center ${statementIncludeTotal ? 'bg-emerald-600' : 'bg-gray-400'}`}>
+                                            <span className={`w-2.5 h-2.5 bg-white rounded-full shadow-xs transform transition-transform ${statementIncludeTotal ? 'translate-x-3' : 'translate-x-0.5'}`} />
+                                        </span>
+                                        <span>Total: {statementIncludeTotal ? 'ON' : 'OFF'}</span>
+                                    </button>
+
+                                    <button
+                                        type="button"
                                         onClick={() => handleSendWhatsAppPdf(selectedCustomer)}
                                         disabled={waSending}
                                         className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-[11px] shadow-2xs transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-                                        title="Send full Account Statement PDF directly to customer via WhatsApp"
+                                        title={statementIncludeTotal
+                                            ? 'Send Account Statement PDF + Total Amount via WhatsApp'
+                                            : 'Send Account Statement PDF (without Total Amount text) via WhatsApp'}
                                     >
                                         <IconWhatsApp className="w-3.5 h-3.5 text-white" />
                                         <span>{waSending ? 'Sending...' : 'Send WA PDF'}</span>
@@ -2862,12 +2997,13 @@ export default function CustomersPage() {
 
                                     <button
                                         type="button"
-                                        onClick={() => window.print()}
-                                        className="px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg font-semibold text-[11px] border border-gray-200 transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-                                        title="Print Statement"
+                                        onClick={() => handlePrintStatement(selectedCustomer)}
+                                        disabled={printingStatement}
+                                        className="px-2.5 py-1.5 bg-gray-900 hover:bg-black text-white rounded-lg font-bold text-[11px] shadow-2xs transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                                        title="Print A4 Customer Statement (respects selected period and Total ON/OFF)"
                                     >
-                                        <IconPrinter className="w-3.5 h-3.5" />
-                                        <span>Print</span>
+                                        <IconPrinter className="w-3.5 h-3.5 text-white" />
+                                        <span>{printingStatement ? 'Printing...' : 'Print Statement'}</span>
                                     </button>
 
                                     <button
@@ -3199,7 +3335,7 @@ export default function CustomersPage() {
                                                                 ))
                                                             )}
                                                         </tbody>
-                                                        {filteredRows.length > 0 && (
+                                                        {filteredRows.length > 0 && statementIncludeTotal && (
                                                             <tfoot>
                                                                 <tr className="bg-gray-50/90 border-t-2 border-gray-300 font-extrabold text-sm">
                                                                     <td colSpan={3} className="p-3 text-gray-900">
@@ -4268,28 +4404,49 @@ export default function CustomersPage() {
                                     <IconChevronRight className="w-4 h-4 text-gray-400 group-hover:text-[#0B3B7B]" />
                                 </button>
 
-                                {/* 2. WhatsApp Button */}
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        const cust = actionModalCustomer;
-                                        setActionModalCustomer(null);
-                                        handleSendWhatsAppPdf(cust);
-                                    }}
-                                    disabled={waSending}
-                                    className="w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold text-emerald-800 bg-emerald-50/60 hover:bg-emerald-100 rounded-xl border border-emerald-200 transition-all cursor-pointer group shadow-2xs active:scale-95 disabled:opacity-50"
-                                >
-                                    <div className="flex items-center gap-2.5">
-                                        <div className="p-1.5 rounded-lg bg-white border border-emerald-200 text-emerald-600">
-                                            <IconWhatsApp className="w-4 h-4" />
+                                {/* 2. WhatsApp Button + Include Total Toggle */}
+                                <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 overflow-hidden shadow-2xs">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const cust = actionModalCustomer;
+                                            setActionModalCustomer(null);
+                                            handleSendWhatsAppPdf(cust);
+                                        }}
+                                        disabled={waSending}
+                                        className="w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100/80 transition-all cursor-pointer group active:scale-[0.99] disabled:opacity-50"
+                                    >
+                                        <div className="flex items-center gap-2.5">
+                                            <div className="p-1.5 rounded-lg bg-white border border-emerald-200 text-emerald-600">
+                                                <IconWhatsApp className="w-4 h-4" />
+                                            </div>
+                                            <div className="text-left">
+                                                <div>Share Statement PDF on WhatsApp</div>
+                                                <div className="text-[10px] text-emerald-600 font-normal">
+                                                    {statementIncludeTotal ? 'Includes Total Summary in PDF & message' : 'Hides Total Summary in PDF & message'}
+                                                </div>
+                                            </div>
                                         </div>
-                                        <div className="text-left">
-                                            <div>Share Statement PDF on WhatsApp</div>
-                                            <div className="text-[10px] text-emerald-600 font-normal">Send official A4 statement PDF to client</div>
-                                        </div>
+                                        <IconChevronRight className="w-4 h-4 text-emerald-600" />
+                                    </button>
+                                    <div className="flex items-center justify-between px-4 py-1.5 bg-white/80 border-t border-emerald-100">
+                                        <span className="text-[11px] font-semibold text-gray-600">Show Total Amount in Statement</span>
+                                        <button
+                                            type="button"
+                                            onClick={toggleStatementIncludeTotal}
+                                            className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors border ${
+                                                statementIncludeTotal
+                                                    ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                                                    : 'bg-gray-100 border-gray-300 text-gray-600'
+                                            }`}
+                                        >
+                                            <span className={`w-6 h-3.5 rounded-full relative transition-colors inline-flex items-center ${statementIncludeTotal ? 'bg-emerald-600' : 'bg-gray-400'}`}>
+                                                <span className={`w-2.5 h-2.5 bg-white rounded-full shadow-xs transform transition-transform ${statementIncludeTotal ? 'translate-x-3' : 'translate-x-0.5'}`} />
+                                            </span>
+                                            <span>{statementIncludeTotal ? 'ON' : 'OFF'}</span>
+                                        </button>
                                     </div>
-                                    <IconChevronRight className="w-4 h-4 text-emerald-600" />
-                                </button>
+                                </div>
 
                                 {/* Returns & Credit Notes Button */}
                                 <button

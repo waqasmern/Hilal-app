@@ -3,6 +3,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useSelector } from 'react-redux';
 import CustomModalAlert from '../components/CustomModalAlert';
 import AddProductModal from './AddProductModal';
+import BulkImportModal from './BulkImportModal';
 import { apiUrl, resolveMediaUrl } from '../../lib/api';
 import { renderCode39ToCanvas, generateCode39Svg, printBarcodeStickers, playBarcodeBeep, BARCODE_SIZES, generateProductStickerCanvas } from '../../lib/barcodeGenerator';
 import {
@@ -63,6 +64,7 @@ export default function InventoryPage() {
     // Modals
     const [inwardModalOpen, setInwardModalOpen] = useState(false);
     const [addItemModalOpen, setAddItemModalOpen] = useState(false);
+    const [bulkImportModalOpen, setBulkImportModalOpen] = useState(false);
     const [editItemModalOpen, setEditItemModalOpen] = useState(false);
     const [addSupplierModalOpen, setAddSupplierModalOpen] = useState(false);
     const [adjustmentModalOpen, setAdjustmentModalOpen] = useState(false);
@@ -2002,6 +2004,15 @@ export default function InventoryPage() {
                     </button>
 
                     <button
+                        type="button"
+                        onClick={() => setBulkImportModalOpen(true)}
+                        className="flex-1 sm:flex-initial px-2.5 py-1.5 sm:py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-[11px] shadow-2xs transition-all flex items-center justify-center gap-1 cursor-pointer"
+                        title="Bulk import products from CSV / Excel (supports 10,000+ items)"
+                    >
+                        <span>Import CSV</span>
+                    </button>
+
+                    <button
                         onClick={() => setAddSupplierModalOpen(true)}
                         className="flex-1 sm:flex-initial px-2.5 py-1.5 sm:py-1 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 rounded-lg font-semibold text-[11px] transition-all flex items-center justify-center gap-1 cursor-pointer shadow-2xs"
                     >
@@ -3343,6 +3354,13 @@ export default function InventoryPage() {
                 categories={categories}
                 units={units}
                 packagingTypes={packagingTypes}
+                onSuccess={handleAddProductSuccess}
+                showAlert={showAlert}
+            />
+
+            <BulkImportModal
+                isOpen={bulkImportModalOpen}
+                onClose={() => setBulkImportModalOpen(false)}
                 onSuccess={handleAddProductSuccess}
                 showAlert={showAlert}
             />

@@ -1444,7 +1444,7 @@ export default function SettingsPage() {
                                     Sale Bill / Invoice WhatsApp Message Template
                                 </label>
                                 <div className="text-[10px] text-gray-400">
-                                    Variables: <code className="text-gray-800">{'{customer_name}'}</code>, <code className="text-gray-800">{'{invoice_no}'}</code>, <code className="text-gray-800">{'{net_amount}'}</code>, <code className="text-gray-800">{'{paid_amount}'}</code>, <code className="text-gray-800">{'{due_amount}'}</code>, <code className="text-gray-800">{'{shop_name}'}</code>
+                                    Variables: <code className="text-gray-800">{'{customer_name}'}</code>, <code className="text-gray-800">{'{invoice_no}'}</code>, <code className="text-gray-800">{'{net_amount}'}</code>, <code className="text-gray-800">{'{paid_amount}'}</code>, <code className="text-gray-800">{'{due_amount}'}</code>, <code className="text-gray-800">{'{previous_balance}'}</code>, <code className="text-gray-800">{'{new_balance}'}</code>, <code className="text-gray-800">{'{shop_name}'}</code>
                                 </div>
                             </div>
                             <textarea

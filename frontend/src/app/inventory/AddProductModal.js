@@ -331,6 +331,29 @@ const AddProductModal = memo(function AddProductModal({
         }
     };
 
+    const handleCalculateCartonFromPiece = () => {
+        if (hasInnerPackaging) {
+            const pkts = parseFloat(newCartonPacketsCount) || 1;
+            const pcs = parseFloat(newInnerPiecesCount) || 1;
+            const pBuy = parseFloat(newPieceBuyPrice) || 0;
+            const pSale = parseFloat(newPieceSalePrice) || 0;
+            const inBuy = pBuy * pcs;
+            const inSale = pSale * pcs;
+            setNewInnerBuyPrice(String(Math.round(inBuy)));
+            setNewInnerSalePrice(String(Math.round(inSale)));
+            setNewCartonBuyPrice(String(Math.round(inBuy * pkts)));
+            setNewCartonSalePrice(String(Math.round(inSale * pkts)));
+        } else {
+            const factor = parseFloat(newConversionFactor) || 1;
+            if (factor > 0) {
+                const pBuy = parseFloat(newPieceBuyPrice) || 0;
+                const pSale = parseFloat(newPieceSalePrice) || 0;
+                setNewCartonBuyPrice(String(Math.round(pBuy * factor)));
+                setNewCartonSalePrice(String(Math.round(pSale * factor)));
+            }
+        }
+    };
+
     const handleSaveNewItem = async (e) => {
         e.preventDefault();
         if (saving) return;

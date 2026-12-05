@@ -681,6 +681,10 @@ export default function SalesHistoryPage() {
         ? serverSummary.totalDiscount
         : salesInDate.reduce((sum, s) => sum + (Number(s.discount) || 0) + (Number(s.special_discount) || 0), 0);
 
+    const totalAdditionalCharges = serverSummary?.totalAdditionalCharges !== undefined
+        ? Number(serverSummary.totalAdditionalCharges)
+        : salesInDate.reduce((sum, s) => sum + (Number(s.additional_charges) || 0), 0);
+
     const statusCounts = (!hasHistoricalPaidLater && serverSummary?.statusCounts && serverSummary?.totalRecoveredDues > 0) ? serverSummary.statusCounts : {
         ALL: salesInDate.length + activeRecoveredDues.length,
         PAID: salesInDate.filter(s => getSaleHistoricalMetrics(s).displayStatus === 'PAID').length + activeRecoveredDues.length,
@@ -1280,8 +1284,8 @@ export default function SalesHistoryPage() {
                 </div>
             </div>
 
-            {/* 5 KPIS CARDS (WHOLESALE NAVY & EMERALD PALETTE) */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-[1fr_1.4fr_1fr_1fr_0.85fr] gap-2.5 2xl:gap-3.5">
+            {/* 6 KPIS CARDS (WHOLESALE NAVY & EMERALD PALETTE) */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-[1fr_1.35fr_1fr_1fr_0.85fr_0.85fr] gap-2.5 2xl:gap-3.5">
                 {/* 1. TOTAL SALE */}
                 <div className="bg-white p-3 2xl:p-4 rounded-2xl border border-blue-200 hover:border-blue-400 shadow-xs transition-all flex flex-col justify-between">
                     <div className="flex items-center justify-between">
@@ -1370,6 +1374,24 @@ export default function SalesHistoryPage() {
                         </div>
                         <div className="text-[9.5px] 2xl:text-[11px] text-gray-400 font-medium mt-0.5">
                             Bill discounts
+                        </div>
+                    </div>
+                </div>
+
+                {/* 7. TOTAL ADD CHARGES */}
+                <div className="bg-white p-3 2xl:p-4 rounded-2xl border border-indigo-200 hover:border-indigo-400 shadow-xs transition-all flex flex-col justify-between">
+                    <div className="flex items-center justify-between">
+                        <span className="text-[10px] 2xl:text-xs font-bold uppercase tracking-wider text-gray-500">Add Charges</span>
+                        <div className="w-7 h-7 2xl:w-8 2xl:h-8 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 flex items-center justify-center shrink-0">
+                            <IconReceipt className="w-3.5 h-3.5 2xl:w-4 2xl:h-4" />
+                        </div>
+                    </div>
+                    <div className="mt-2">
+                        <div className="text-base sm:text-lg 2xl:text-xl font-black text-indigo-700 tracking-tight">
+                            Rs. {totalAdditionalCharges.toLocaleString()}
+                        </div>
+                        <div className="text-[9.5px] 2xl:text-[11px] text-gray-400 font-medium mt-0.5">
+                            Delivery / extra
                         </div>
                     </div>
                 </div>
@@ -1877,12 +1899,18 @@ export default function SalesHistoryPage() {
                                             )}
                                         </div>
                                         <div>
-                                            <div className="text-gray-400 uppercase text-[8px] font-bold">Discount</div>
-                                            {saleDiscount > 0 ? (
+                                            <div className="text-gray-400 uppercase text-[8px] font-bold">Disc / Chg</div>
+                                            {saleDiscount > 0 && (
                                                 <div className="font-bold text-amber-700 text-[10px] leading-tight">
                                                     -Rs. {saleDiscount.toLocaleString()}
                                                 </div>
-                                            ) : (
+                                            )}
+                                            {Number(s.additional_charges) > 0 && (
+                                                <div className="font-bold text-indigo-700 text-[10px] leading-tight">
+                                                    +Rs. {Number(s.additional_charges).toLocaleString()}
+                                                </div>
+                                            )}
+                                            {saleDiscount <= 0 && !(Number(s.additional_charges) > 0) && (
                                                 <div className="text-gray-300 font-medium">—</div>
                                             )}
                                         </div>
@@ -2237,6 +2265,7 @@ export default function SalesHistoryPage() {
                                     const s = item.sale;
                                     const m = item.metrics;
                                     const saleDiscount = (Number(s.discount) || 0) + (Number(s.special_discount) || 0);
+                                    const saleCharges = Number(s.additional_charges) || 0;
                                     const rowCellBg = m.isPaidLaterAfterRange
                                         ? 'border-red-300 bg-red-100/90 group-hover:bg-red-200/70'
                                         : 'border-gray-200/90 group-hover:border-blue-200 bg-white group-hover:bg-blue-50/40';
@@ -2324,20 +2353,26 @@ export default function SalesHistoryPage() {
                                                 </div>
                                             </td>
 
-                                            {/* 5. Net Total & Discount */}
+                                            {/* 5. Net Total, Discount & Add Charges */}
                                             <td className={`py-3 2xl:py-3.5 px-3 2xl:px-4 text-right whitespace-nowrap border-y ${rowCellBg} transition-colors`}>
                                                 <div className="font-black text-gray-900 text-xs sm:text-[13px] 2xl:text-sm font-mono leading-none">
                                                     Rs. {Number(s.net_amount).toLocaleString()}
                                                 </div>
-                                                {saleDiscount > 0 ? (
-                                                    <div className="text-[9.5px] 2xl:text-[11px] text-amber-700 font-bold mt-1">
-                                                        <span className="bg-amber-50 text-amber-700 border border-amber-200 px-1.5 py-0.2 rounded inline-block">
+                                                <div className="flex flex-wrap items-center justify-end gap-1 mt-1">
+                                                    {saleDiscount > 0 && (
+                                                        <span className="text-[9.5px] 2xl:text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200 px-1.5 py-0.2 rounded inline-block">
                                                             -Rs. {saleDiscount.toLocaleString()}
                                                         </span>
-                                                    </div>
-                                                ) : (
-                                                    <div className="text-[9.5px] 2xl:text-[11px] text-gray-300 font-medium mt-0.5">No disc</div>
-                                                )}
+                                                    )}
+                                                    {saleCharges > 0 && (
+                                                        <span className="text-[9.5px] 2xl:text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-1.5 py-0.2 rounded inline-block" title="Additional Charges">
+                                                            +Rs. {saleCharges.toLocaleString()} chg
+                                                        </span>
+                                                    )}
+                                                    {saleDiscount <= 0 && saleCharges <= 0 && (
+                                                        <span className="text-[9.5px] 2xl:text-[11px] text-gray-300 font-medium">No disc</span>
+                                                    )}
+                                                </div>
                                             </td>
 
                                             {/* 6. Paid / Due */}

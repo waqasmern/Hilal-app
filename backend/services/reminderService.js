@@ -361,25 +361,31 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
         y -= 28;
     }
 
-    // 3. TOTAL SUMMARY ROW (Matching the Image)
-    const summaryH = 22;
-    drawRect(36, y - summaryH, 523, summaryH, 0.95, 0.95, 0.95);
-    drawLine(36, y, 559, y, 0.75, 0.8);
-    drawLine(36, y - summaryH, 559, y - summaryH, 0.75, 0.8);
+    const showTotalSummary = !(shopDetails && shopDetails.includeTotalAmount === false);
 
-    text(42, y - 15, 'Total', '/F2', 11, 0.1, 0.1, 0.1);
-    textRight(395, y - 15, formatMoney(totalBilled), '/F2', 11, 0.1, 0.1, 0.1);
-    textRight(475, y - 15, formatMoney(totalCreditsApplied), '/F2', 11, 0.1, 0.1, 0.1);
-    textRight(554, y - 15, formatMoney(curBal), '/F2', 11.5, curBal > 0 ? 0.8 : 0.1, curBal > 0 ? 0.1 : 0.5, 0.1);
+    if (showTotalSummary) {
+        // 3. TOTAL SUMMARY ROW (Matching the Image)
+        const summaryH = 22;
+        drawRect(36, y - summaryH, 523, summaryH, 0.95, 0.95, 0.95);
+        drawLine(36, y, 559, y, 0.75, 0.8);
+        drawLine(36, y - summaryH, 559, y - summaryH, 0.75, 0.8);
 
-    y -= (summaryH + 14);
+        text(42, y - 15, 'Total', '/F2', 11, 0.1, 0.1, 0.1);
+        textRight(395, y - 15, formatMoney(totalBilled), '/F2', 11, 0.1, 0.1, 0.1);
+        textRight(475, y - 15, formatMoney(totalCreditsApplied), '/F2', 11, 0.1, 0.1, 0.1);
+        textRight(554, y - 15, formatMoney(curBal), '/F2', 11.5, curBal > 0 ? 0.8 : 0.1, curBal > 0 ? 0.1 : 0.5, 0.1);
 
-    // 4. BALANCE IN WORDS
-    text(42, y - 11, 'Balance in Words: ', '/F2', 10.5, 0.3, 0.3, 0.3);
-    const wordsText = curBal > 0 ? numberToWords(curBal) : (curBal < 0 ? `${numberToWords(Math.abs(curBal))} (Advance Credit)` : 'Zero Rupees Only (Fully Settled)');
-    text(152, y - 11, wordsText, '/F2', 10.5, 0.1, 0.1, 0.1);
+        y -= (summaryH + 14);
 
-    y -= 24;
+        // 4. BALANCE IN WORDS
+        text(42, y - 11, 'Balance in Words: ', '/F2', 10.5, 0.3, 0.3, 0.3);
+        const wordsText = curBal > 0 ? numberToWords(curBal) : (curBal < 0 ? `${numberToWords(Math.abs(curBal))} (Advance Credit)` : 'Zero Rupees Only (Fully Settled)');
+        text(152, y - 11, wordsText, '/F2', 10.5, 0.1, 0.1, 0.1);
+
+        y -= 24;
+    } else {
+        y -= 14;
+    }
 
     // 5. BANK TRANSFER DETAILS (If configured)
     if (Array.isArray(bankAccounts) && bankAccounts.length > 0) {
@@ -684,14 +690,17 @@ async function sendCustomerDuesWithPdf(customerId, pdfBuffer, fileName = 'Custom
                     effectiveClosingBal = filteredObj.closingBalance;
                 }
 
+                const includeTotalAmount = !(dateRangeOptions && dateRangeOptions.includeTotalAmount === false);
                 const dueAmt = Math.round(parseFloat(isDateFiltered ? effectiveClosingBal : customer.balance) || 0);
                 let defaultCaption = '';
-                if (dueAmt > 0) {
-                    defaultCaption = `Clear your overdue Balance\nRs.${dueAmt.toLocaleString()}`;
-                } else if (dueAmt < 0) {
-                    defaultCaption = `Advance Credit Balance\nRs.${Math.abs(dueAmt).toLocaleString()}`;
-                } else {
-                    defaultCaption = `Statement of Accounts\nBalance Cleared: Rs.0`;
+                if (includeTotalAmount) {
+                    if (dueAmt > 0) {
+                        defaultCaption = `Clear your overdue Balance\nRs.${dueAmt.toLocaleString()}`;
+                    } else if (dueAmt < 0) {
+                        defaultCaption = `Advance Credit Balance\nRs.${Math.abs(dueAmt).toLocaleString()}`;
+                    } else {
+                        defaultCaption = `Statement of Accounts\nBalance Cleared: Rs.0`;
+                    }
                 }
 
                 const captionText = customMessage !== undefined && customMessage !== null && customMessage !== ''
@@ -703,7 +712,8 @@ async function sendCustomerDuesWithPdf(customerId, pdfBuffer, fileName = 'Custom
                     ...shopData,
                     startDate: startDateOpt,
                     endDate: endDateOpt,
-                    closingBalance: isDateFiltered ? effectiveClosingBal : undefined
+                    closingBalance: isDateFiltered ? effectiveClosingBal : undefined,
+                    includeTotalAmount
                 };
                 const finalBuffer = pdfBuffer || generateCustomerLedgerPdf(shopName, customer, finalLedgerRows, bankAccounts, pdfDetails);
 
@@ -1200,21 +1210,24 @@ function generateSimpleBillPdf(shopData, sale, items, bankAccounts = []) {
 
 /**
  * Helper to build WhatsApp Sale Bill message using configurable template from settings.
- * Replaces placeholders: {customer_name}, {shop_name}, {invoice_no}, {net_amount}, {total_amount}, {amount}, {paid_amount}, {due_amount}, {remaining_balance}
+ * Replaces placeholders: {customer_name}, {shop_name}, {invoice_no}, {previous_balance}, {net_amount}, {total_amount}, {amount}, {paid_amount}, {due_amount}, {remaining_balance}, {total_balance}
  */
 function buildSaleBillMessage(template, sale, shopName) {
-    const defaultTemplate = `السلام علیکم {customer_name} صاحب،\n\n` +
-        `یہ {shop_name} سے آپ کا بل نمبر *{invoice_no}* ہے۔\n\n` +
-        `کل رقم: Rs. {net_amount}\n` +
-        `وصول شدہ: Rs. {paid_amount}\n` +
-        `بقایا واجب الادا رقم: *Rs. {due_amount}*\n\n` +
-        `شکریہ!\n{shop_name}`;
+    const defaultTemplate = `Hello {customer_name},\n\n` +
+        `This is your bill from *{shop_name}*.\n\n` +
+        `Invoice Number: *{invoice_no}*\n\n` +
+        `Total Amount: Rs. {net_amount}\n` +
+        `Amount Paid: Rs. {paid_amount}\n` +
+        `Invoice Due: Rs. {due_amount}\n` +
+        `Previous Balance: Rs. {previous_balance}\n` +
+        `New Balance: *Rs. {new_balance}*\n\n` +
+        `Thank you for your business!\n\n*{shop_name}*`;
 
-    const tpl = (template && String(template).trim().length > 0) ? String(template) : defaultTemplate;
+    let tpl = (template && String(template).trim().length > 0) ? String(template) : defaultTemplate;
     const cleanShopName = (typeof shopName === 'string' && shopName.trim().length > 0 && shopName !== '[object Object]')
         ? shopName.trim()
         : 'Hilal Foods Solutions';
-    const custName = (sale.customer_name || sale.customer || 'محترم گاہک').trim();
+    const custName = (sale.customer_name || sale.customer || 'Valued Customer').trim();
     const formattedNet = Math.round(parseFloat(sale.net_amount) || 0).toLocaleString();
     const formattedPaid = Math.round(parseFloat(sale.amount_paid) || 0).toLocaleString();
     const remVal = sale.remaining_balance !== undefined && sale.remaining_balance !== null
@@ -1222,17 +1235,50 @@ function buildSaleBillMessage(template, sale, shopName) {
         : Math.max(0, (parseFloat(sale.net_amount) || 0) - (parseFloat(sale.amount_paid) || 0));
     const formattedDue = Math.round(remVal || 0).toLocaleString();
 
+    const prevBalVal = sale.previous_balance !== undefined && sale.previous_balance !== null
+        ? parseFloat(sale.previous_balance)
+        : (sale.prev_balance !== undefined && sale.prev_balance !== null
+            ? parseFloat(sale.prev_balance)
+            : (sale.current_customer_balance !== undefined && sale.current_customer_balance !== null
+                ? (parseFloat(sale.current_customer_balance) - remVal)
+                : 0));
+    const totalBalVal = sale.new_balance !== undefined && sale.new_balance !== null
+        ? parseFloat(sale.new_balance)
+        : (sale.current_customer_balance !== undefined && sale.current_customer_balance !== null
+            ? parseFloat(sale.current_customer_balance)
+            : (prevBalVal + remVal));
+
+    const formattedPrevBal = Math.round(prevBalVal || 0).toLocaleString();
+    const formattedTotalBal = Math.round(totalBalVal || 0).toLocaleString();
+
+    // If an existing saved template does not yet include {previous_balance}, automatically insert it before Total Amount
+    const hasPrevPlaceholder = /{previous_balance}|{prev_balance}/i.test(tpl) || /previous\s+balance|سابقہ\s+بقایا/i.test(tpl);
+    if (!hasPrevPlaceholder) {
+        if (/Total Amount:/i.test(tpl)) {
+            tpl = tpl.replace(/(Total Amount:)/i, `Previous Balance: Rs. {previous_balance}\n$1`);
+        } else if (/کل رقم:/.test(tpl)) {
+            tpl = tpl.replace(/(کل رقم:)/, `سابقہ بقایا: Rs. {previous_balance}\n$1`);
+        } else {
+            tpl = `${tpl}\nPrevious Balance: Rs. {previous_balance}`;
+        }
+    }
+
     return tpl
         .replace(/{customer_name}/g, custName)
         .replace(/{shop_name}/g, cleanShopName)
         .replace(/{restaurant_name}/g, cleanShopName)
         .replace(/{invoice_no}/g, sale.invoice_no || '')
+        .replace(/{previous_balance}/g, formattedPrevBal)
+        .replace(/{prev_balance}/g, formattedPrevBal)
         .replace(/{net_amount}/g, formattedNet)
         .replace(/{total_amount}/g, formattedNet)
         .replace(/{amount}/g, formattedNet)
         .replace(/{paid_amount}/g, formattedPaid)
         .replace(/{due_amount}/g, formattedDue)
-        .replace(/{remaining_balance}/g, formattedDue);
+        .replace(/{remaining_balance}/g, formattedDue)
+        .replace(/{new_balance}/g, formattedTotalBal)
+        .replace(/{total_balance}/g, formattedTotalBal)
+        .replace(/{closing_balance}/g, formattedTotalBal);
 }
 
 /**
@@ -1258,7 +1304,7 @@ async function sendSaleBillReminder(saleId, customMessage, directPhone = '', cus
                 : 'Hilal Foods Solutions';
 
             let messageText = (customMessage && customMessage.trim().length > 0 && !customMessage.includes('[object Object]'))
-                ? customMessage
+                ? buildSaleBillMessage(customMessage, sale, shopName)
                 : buildSaleBillMessage(waBillTemplate, sale, shopName);
 
             if (messageText.includes('[object Object]')) {
@@ -1336,6 +1382,15 @@ async function sendSaleBillReminder(saleId, customMessage, directPhone = '', cus
             }
 
             if (customSale && Array.isArray(customSale.items) && customSale.items.length > 0) {
+                const needsBalance = (customSale.previous_balance === undefined || customSale.previous_balance === null) &&
+                    (customSale.current_customer_balance === undefined || customSale.current_customer_balance === null) &&
+                    customSale.customer_id;
+                if (needsBalance) {
+                    return db.get(`SELECT balance FROM customers WHERE id = ?`, [customSale.customer_id], (_bErr, cRow) => {
+                        const enrichedSale = cRow ? { ...customSale, current_customer_balance: cRow.balance } : customSale;
+                        processSale(enrichedSale, customSale.items, shopData, bankAccounts, waBillTemplate);
+                    });
+                }
                 return processSale(customSale, customSale.items, shopData, bankAccounts, waBillTemplate);
             }
 

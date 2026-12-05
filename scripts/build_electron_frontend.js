@@ -51,6 +51,25 @@ try {
     });
 
     console.log('4. Next.js static export completed successfully!');
+
+    // Clean up static-export build files in frontend/.next WITHOUT touching frontend/.next/dev
+    // (so a running `next dev` / Turbopack session never crashes if build:frontend runs alongside it)
+    const nextCacheDir = path.join(__dirname, '..', 'frontend', '.next');
+    if (fs.existsSync(nextCacheDir)) {
+        console.log('4b. Clearing static-export artifacts in frontend/.next (preserving dev cache)...');
+        fs.readdirSync(nextCacheDir).forEach(entry => {
+            if (entry === 'dev') return;
+            const entryPath = path.join(nextCacheDir, entry);
+            try {
+                if (fs.lstatSync(entryPath).isDirectory()) {
+                    deleteFolderContentsSync(entryPath);
+                    fs.rmdirSync(entryPath);
+                } else {
+                    fs.unlinkSync(entryPath);
+                }
+            } catch (e) {}
+        });
+    }
 } catch (err) {
     console.error('Build error:', err.message);
     process.exitCode = 1;

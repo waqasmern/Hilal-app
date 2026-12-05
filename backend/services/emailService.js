@@ -7,8 +7,9 @@ const fs = require('fs');
  */
 function createTransporter(config) {
     const service = (config.service || 'gmail').toLowerCase();
-    const user = config.user || '';
-    const pass = config.pass || '';
+    const user = (config.user || '').trim();
+    const rawPass = (config.pass || '').trim();
+    const pass = service === 'gmail' ? rawPass.replace(/\s+/g, '') : rawPass;
 
     if (!user || !pass) {
         throw new Error('Email credentials missing: sender email and app password are required.');

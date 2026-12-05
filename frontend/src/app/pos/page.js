@@ -132,6 +132,11 @@ export default function POSPage() {
     };
 
     const [products, setProducts] = useState([]);
+    const [productsPage, setProductsPage] = useState(1);
+    const [productsTotal, setProductsTotal] = useState(0);
+    const [productsLoading, setProductsLoading] = useState(false);
+    const productsAbortRef = useRef(null);
+    const POS_PAGE_SIZE = 60;
     const [scanToast, setScanToast] = useState(null);
     const [categories, setCategories] = useState([]);
     const [customers, setCustomers] = useState([]);
@@ -301,17 +306,74 @@ export default function POSPage() {
         }
     }, [cart.editingSaleId, cart.customer]);
 
-    const fetchProducts = async () => {
+    const fetchProducts = async (opts = {}) => {
+        const page = opts.page || 1;
+        const append = Boolean(opts.append);
+        const searchVal = opts.search !== undefined ? opts.search : searchQuery;
+        const catIds = opts.categoryIds !== undefined ? opts.categoryIds : (activeCategoryIds ? Array.from(activeCategoryIds) : null);
+        const essentialFlag = opts.essential !== undefined ? opts.essential : showOnlyEssential;
+
         try {
-            const res = await fetch(apiUrl('/api/products'));
+            if (productsAbortRef.current) {
+                productsAbortRef.current.abort();
+            }
+            const controller = new AbortController();
+            productsAbortRef.current = controller;
+            setProductsLoading(true);
+
+            const params = new URLSearchParams({
+                paginated: 'true',
+                page: String(page),
+                limit: String(POS_PAGE_SIZE)
+            });
+            if (searchVal && String(searchVal).trim()) params.set('search', String(searchVal).trim());
+            if (catIds && catIds.length > 0) params.set('category_ids', catIds.join(','));
+            if (essentialFlag) params.set('essential', 'true');
+
+            const res = await fetch(apiUrl(`/api/products?${params.toString()}`), { signal: controller.signal });
             if (res.ok) {
-                const data = await res.json();
-                setProducts(enrichProducts(data));
+                const json = await res.json();
+                const list = Array.isArray(json) ? json : (json.data || []);
+                const total = Array.isArray(json) ? list.length : (json.pagination?.total ?? list.length);
+                const enriched = enrichProducts(list);
+                setProductsTotal(total);
+                setProductsPage(page);
+                if (append) {
+                    setProducts(prev => {
+                        const seen = new Set(prev.map(p => p.variant_id));
+                        return [...prev, ...enriched.filter(p => !seen.has(p.variant_id))];
+                    });
+                } else {
+                    setProducts(enriched);
+                }
             }
         } catch (err) {
-            console.error('Failed to fetch products:', err);
+            if (err.name !== 'AbortError') {
+                console.error('Failed to fetch products:', err);
+            }
+        } finally {
+            setProductsLoading(false);
         }
     };
+
+    // Debounced server-side product search & category filter (supports 10,000+ items with zero lag)
+    const posFilterMountedRef = useRef(false);
+    useEffect(() => {
+        if (!posFilterMountedRef.current) {
+            posFilterMountedRef.current = true;
+            return;
+        }
+        const timer = setTimeout(() => {
+            fetchProducts({
+                page: 1,
+                append: false,
+                search: searchQuery,
+                categoryIds: activeCategoryIds ? Array.from(activeCategoryIds) : null,
+                essential: showOnlyEssential
+            });
+        }, searchQuery.trim() ? 180 : 0);
+        return () => clearTimeout(timer);
+    }, [searchQuery, selectedCategory, selectedSubCategory, showOnlyEssential]);
 
     const fetchCategories = async () => {
         try {
@@ -553,11 +615,31 @@ export default function POSPage() {
         return map;
     }, [products]);
 
-    // Process a scanned or typed barcode instantly
-    const processScannedBarcode = (rawCode) => {
+    // Server-side barcode fallback for 10,000+ item catalogs when scanned item isn't in current 60-item page
+    const lookupBarcodeFromServer = async (rawCode) => {
+        try {
+            const res = await fetch(apiUrl(`/api/products/barcode/${encodeURIComponent(rawCode.trim())}`));
+            if (!res.ok) return null;
+            const data = await res.json();
+            if (!data || !data.variant_id) return null;
+            const [enriched] = enrichProducts([data]);
+            const matchedPack = data.matched_packaging
+                ? (enriched.packagings || []).find(pk => pk.id === data.matched_packaging.id) || data.matched_packaging
+                : enriched._defaultPack;
+            return { product: enriched, pack: matchedPack || null };
+        } catch {
+            return null;
+        }
+    };
+
+    // Process a scanned or typed barcode instantly (local O(1) map first, then direct SQLite indexed lookup)
+    const processScannedBarcode = async (rawCode) => {
         if (!rawCode) return;
         const code = rawCode.toLowerCase().trim();
-        const matched = barcodeMap.get(code);
+        let matched = barcodeMap.get(code);
+        if (!matched) {
+            matched = await lookupBarcodeFromServer(rawCode);
+        }
         if (matched) {
             handleAddToCart(matched.product, matched.pack || undefined);
             playBarcodeBeep(true);
@@ -578,14 +660,17 @@ export default function POSPage() {
     };
 
     // Quick scanner and Enter key handler for barcode & instant search
-    const handleSearchKeyDown = (e) => {
+    const handleSearchKeyDown = async (e) => {
         if (e.key === 'Enter') {
             const raw = searchQuery.trim();
             if (!raw) return;
             const query = raw.toLowerCase();
 
             // 1. Direct O(1) Barcode/SKU Map match (Carton, Packet, Piece barcode, or Variant SKU)
-            const matched = barcodeMap.get(query);
+            let matched = barcodeMap.get(query);
+            if (!matched) {
+                matched = await lookupBarcodeFromServer(raw);
+            }
             if (matched) {
                 handleAddToCart(matched.product, matched.pack || undefined);
                 playBarcodeBeep(true);
@@ -1087,7 +1172,8 @@ export default function POSPage() {
 
             const customMsg = formatSaleBillWhatsAppMessage(settings?.wa_bill_template, {
                 ...sale,
-                customer_name: sale.customer_name || selectedCustomer?.name || 'محترم گاہک'
+                customer_name: sale.customer_name || selectedCustomer?.name || 'محترم گاہک',
+                current_customer_balance: sale.current_customer_balance ?? selectedCustomer?.balance
             }, settings);
 
             let finalPdfBase64 = pdfBase64;
@@ -1701,6 +1787,20 @@ export default function POSPage() {
                                 })
                             )}
                         </div>
+                        {products.length < productsTotal && (
+                            <div className="mt-3 mb-2 flex flex-col items-center gap-1">
+                                <button
+                                    type="button"
+                                    disabled={productsLoading}
+                                    onClick={() => fetchProducts({ page: productsPage + 1, append: true })}
+                                    className="px-4 py-1.5 rounded-xl bg-white hover:bg-blue-50 text-[#0B3B7B] border border-blue-200 font-bold text-xs shadow-2xs transition-all cursor-pointer disabled:opacity-50"
+                                >
+                                    {productsLoading
+                                        ? 'Loading more products...'
+                                        : `Load More Products (${products.length.toLocaleString()} of ${productsTotal.toLocaleString()})`}
+                                </button>
+                            </div>
+                        )}
                     </div>
                 </div>
 

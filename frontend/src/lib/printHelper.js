@@ -601,11 +601,12 @@ export async function printA4DomElement(element, options = {}) {
 
 /**
  * Format the WhatsApp Sale Bill Message using customizable template from settings.
- * Supports variables: {customer_name}, {shop_name}, {invoice_no}, {net_amount}, {total_amount}, {paid_amount}, {due_amount}, {remaining_balance}
+ * Supports variables: {customer_name}, {shop_name}, {invoice_no}, {previous_balance}, {net_amount}, {total_amount}, {paid_amount}, {due_amount}, {remaining_balance}, {total_balance}
  */
 export function formatSaleBillWhatsAppMessage(template, sale, settings = {}) {
     const defaultTemplate = `السلام علیکم {customer_name} صاحب،\n\n` +
         `یہ {shop_name} سے آپ کا بل نمبر *{invoice_no}* ہے۔\n\n` +
+        `سابقہ بقایا: Rs. {previous_balance}\n` +
         `کل رقم: Rs. {net_amount}\n` +
         `وصول شدہ: Rs. {paid_amount}\n` +
         `بقایا واجب الادا رقم: *Rs. {due_amount}*\n\n` +
@@ -628,7 +629,21 @@ export function formatSaleBillWhatsAppMessage(template, sale, settings = {}) {
         : Math.max(0, (parseFloat(sale.net_amount) || 0) - (parseFloat(sale.amount_paid) || 0));
     const formattedDue = Math.round(remVal || 0).toLocaleString();
 
-    return tpl
+    const hasPrev = sale.previous_balance !== undefined && sale.previous_balance !== null;
+    const hasPrevAlt = sale.prev_balance !== undefined && sale.prev_balance !== null;
+    const hasCurrBal = sale.current_customer_balance !== undefined && sale.current_customer_balance !== null;
+    const prevBalVal = hasPrev
+        ? parseFloat(sale.previous_balance)
+        : (hasPrevAlt
+            ? parseFloat(sale.prev_balance)
+            : (hasCurrBal ? (parseFloat(sale.current_customer_balance) - remVal) : null));
+    const totalBalVal = (sale.new_balance !== undefined && sale.new_balance !== null)
+        ? parseFloat(sale.new_balance)
+        : (hasCurrBal
+            ? parseFloat(sale.current_customer_balance)
+            : (prevBalVal !== null ? (prevBalVal + remVal) : null));
+
+    let result = tpl
         .replace(/{customer_name}/g, custName)
         .replace(/{shop_name}/g, shopTitle)
         .replace(/{restaurant_name}/g, shopTitle)
@@ -639,6 +654,23 @@ export function formatSaleBillWhatsAppMessage(template, sale, settings = {}) {
         .replace(/{paid_amount}/g, formattedPaid)
         .replace(/{due_amount}/g, formattedDue)
         .replace(/{remaining_balance}/g, formattedDue);
+
+    // Only replace balance placeholders on frontend when balance data is present; otherwise let backend fill exact DB balance
+    if (prevBalVal !== null && !isNaN(prevBalVal)) {
+        const formattedPrevBal = Math.round(prevBalVal).toLocaleString();
+        result = result
+            .replace(/{previous_balance}/g, formattedPrevBal)
+            .replace(/{prev_balance}/g, formattedPrevBal);
+    }
+    if (totalBalVal !== null && !isNaN(totalBalVal)) {
+        const formattedTotalBal = Math.round(totalBalVal).toLocaleString();
+        result = result
+            .replace(/{new_balance}/g, formattedTotalBal)
+            .replace(/{total_balance}/g, formattedTotalBal)
+            .replace(/{closing_balance}/g, formattedTotalBal);
+    }
+
+    return result;
 }
 
 /**
@@ -1996,4 +2028,295 @@ export function generateThermalReturnReceiptHtml(ret, settings = {}, cashierName
     <script>window.onload = function() { window.print(); window.close(); }</script>
 </body>
 </html>`;
+}
+
+/**
+ * Generates an A4 Customer Statement HTML document matching the exact Statement PDF layout.
+ * Respects date range filtering (startDate/endDate) and includeTotalAmount (Total: ON/OFF).
+ */
+export function generateCustomerStatementA4Html(customer = {}, ledgerEntries = [], settings = {}, options = {}) {
+    const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const formatMoney = (val) => `Rs. ${Math.round(Number(val) || 0).toLocaleString()}`;
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const fmtDate = (dInput) => {
+        if (!dInput) return '';
+        const raw = String(dInput).trim();
+        const d = dInput instanceof Date ? dInput : new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T00:00:00` : raw.replace(' ', 'T'));
+        if (isNaN(d.getTime())) return raw.slice(0, 10);
+        return `${String(d.getDate()).padStart(2, '0')} ${months[d.getMonth()]} ${d.getFullYear()}`;
+    };
+
+    const shopName = (settings?.shop_name && String(settings.shop_name).trim()) || 'Hilal Foods Solutions';
+    const shopAddress = (settings?.shop_address && String(settings.shop_address).trim()) || 'Main Bazaar, Timergara, KP, Pakistan';
+    const shopPhone = (settings?.shop_phone && String(settings.shop_phone).trim()) || '';
+    const shopEmail = (settings?.shop_email && String(settings.shop_email).trim()) || '';
+
+    let bankAccounts = [];
+    if (Array.isArray(settings?.bank_accounts)) {
+        bankAccounts = settings.bank_accounts;
+    } else if (typeof settings?.bank_accounts === 'string' && settings.bank_accounts.trim()) {
+        try {
+            const parsed = JSON.parse(settings.bank_accounts);
+            if (Array.isArray(parsed)) bankAccounts = parsed;
+        } catch (_) { }
+    }
+
+    const showTotalSummary = options.includeTotalAmount !== false;
+    const rows = Array.isArray(ledgerEntries) ? ledgerEntries : [];
+
+    let totalBilled = 0;
+    let totalCredits = 0;
+    let runningCalc = 0;
+
+    const rowsHtml = rows.length === 0
+        ? `<tr><td colspan="6" style="padding: 18px; text-align: center; color: #666; font-size: 12px;">No transactions recorded for this period.</td></tr>`
+        : rows.map((row, idx) => {
+            const amt = parseFloat(row.amount) || 0;
+            const isCashRefund = row.is_cash_refund !== undefined
+                ? row.is_cash_refund
+                : (row.type === 'return' && (row.payment_method === 'cash' || (row.description && row.description.includes('Cash Refund'))));
+
+            if (row.type === 'charge' || row.type === 'opening_balance') {
+                totalBilled += amt;
+                runningCalc += amt;
+            } else if (row.type === 'payment') {
+                totalCredits += amt;
+                runningCalc -= amt;
+            } else if (row.type === 'return' && !isCashRefund) {
+                totalCredits += amt;
+                runningCalc -= amt;
+            }
+
+            let transType = 'Invoice';
+            let amountCol = '-';
+            let paymentsCol = '-';
+            if (row.type === 'opening_balance') {
+                transType = '***Opening Balance***';
+                amountCol = formatMoney(amt);
+            } else if (row.type === 'charge') {
+                transType = 'Invoice';
+                amountCol = formatMoney(amt);
+            } else if (row.type === 'payment') {
+                transType = 'Payment Received';
+                paymentsCol = formatMoney(amt);
+            } else if (row.type === 'return') {
+                if (isCashRefund) {
+                    transType = 'Cash Refund';
+                    paymentsCol = `${formatMoney(amt)}*`;
+                } else {
+                    transType = 'Credit Note';
+                    amountCol = `(${formatMoney(amt)})`;
+                }
+            }
+
+            const desc = row.description || (row.type === 'charge' ? `Wholesale Invoice #${row.sale_id || ''}` : '');
+            const balVal = row.running_balance !== undefined ? row.running_balance : runningCalc;
+            const bg = idx % 2 === 1 ? '#f6f7f9' : '#ffffff';
+
+            return `<tr style="background: ${bg};">
+                <td style="padding: 7px 8px; border-bottom: 1px solid #e5e7eb; white-space: nowrap; font-family: monospace; font-size: 11.5px; color: #333;">${esc(fmtDate(row.payment_date || row.created_at))}</td>
+                <td style="padding: 7px 8px; border-bottom: 1px solid #e5e7eb; font-weight: 600; font-size: 11.5px; color: #1f2937; white-space: nowrap;">${esc(transType)}</td>
+                <td style="padding: 7px 8px; border-bottom: 1px solid #e5e7eb; font-size: 11.5px; color: #374151;">${esc(desc)}</td>
+                <td style="padding: 7px 8px; border-bottom: 1px solid #e5e7eb; text-align: right; font-family: monospace; font-size: 11.5px; color: #1f2937; white-space: nowrap;">${esc(amountCol)}</td>
+                <td style="padding: 7px 8px; border-bottom: 1px solid #e5e7eb; text-align: right; font-family: monospace; font-size: 11.5px; color: #047857; white-space: nowrap;">${esc(paymentsCol)}</td>
+                <td style="padding: 7px 8px; border-bottom: 1px solid #e5e7eb; text-align: right; font-family: monospace; font-weight: 700; font-size: 11.5px; color: #111827; white-space: nowrap;">${esc(formatMoney(balVal))}</td>
+            </tr>`;
+        }).join('');
+
+    const closingBal = options.closingBalance !== undefined && options.closingBalance !== null
+        ? Number(options.closingBalance)
+        : (rows.length > 0 && rows[rows.length - 1].running_balance !== undefined
+            ? Number(rows[rows.length - 1].running_balance)
+            : Number(customer.balance || 0));
+
+    const validDates = rows
+        .map(e => new Date(String(e.payment_date || e.created_at || '').replace(' ', 'T')))
+        .filter(d => !isNaN(d.getTime()))
+        .sort((a, b) => a - b);
+
+    const today = new Date();
+    const rangeFrom = options.startDate
+        ? fmtDate(options.startDate)
+        : (validDates.length > 0 ? fmtDate(validDates[0]) : fmtDate(new Date(today.getFullYear(), today.getMonth(), 1)));
+    const rangeTo = options.endDate
+        ? fmtDate(options.endDate)
+        : (validDates.length > 0 ? fmtDate(validDates[validDates.length - 1] > today ? validDates[validDates.length - 1] : today) : fmtDate(today));
+
+    const custTitle = (customer.business_name || customer.name || 'Customer').trim();
+    const custSubName = (customer.business_name && customer.name && customer.business_name.toLowerCase() !== customer.name.toLowerCase()) ? customer.name.trim() : '';
+    const custAddr = (customer.address || 'Timergara').trim();
+    const custPhone = (customer.mobile || customer.phone || '').trim();
+
+    const wordsText = closingBal > 0
+        ? numberToWords(closingBal)
+        : (closingBal < 0 ? `${numberToWords(Math.abs(closingBal))} (Advance Credit)` : 'Zero Rupees Only (Fully Settled)');
+
+    const totalSectionHtml = showTotalSummary ? `
+        <tfoot>
+            <tr style="background: #f3f4f6; border-top: 2px solid #9ca3af; border-bottom: 2px solid #9ca3af;">
+                <td colspan="3" style="padding: 9px 8px; font-weight: 800; font-size: 12.5px; color: #111827;">Total</td>
+                <td style="padding: 9px 8px; text-align: right; font-family: monospace; font-weight: 800; font-size: 12.5px; color: #111827; white-space: nowrap;">${esc(formatMoney(totalBilled))}</td>
+                <td style="padding: 9px 8px; text-align: right; font-family: monospace; font-weight: 800; font-size: 12.5px; color: #047857; white-space: nowrap;">${esc(formatMoney(totalCredits))}</td>
+                <td style="padding: 9px 8px; text-align: right; font-family: monospace; font-weight: 900; font-size: 13px; color: ${closingBal > 0 ? '#b91c1c' : '#047857'}; white-space: nowrap;">${esc(formatMoney(closingBal))}</td>
+            </tr>
+        </tfoot>` : '';
+
+    const balanceWordsHtml = showTotalSummary ? `
+        <div style="margin-top: 12px; font-size: 12px; color: #374151;">
+            <strong style="color: #4b5563;">Balance in Words:</strong>
+            <strong style="color: #111827; margin-left: 6px;">${esc(wordsText)}</strong>
+        </div>` : '';
+
+    const bankHtml = bankAccounts.length > 0 ? `
+        <div style="margin-top: 16px;">
+            <div style="font-size: 10.5px; font-weight: 800; color: #374151; letter-spacing: 0.4px; margin-bottom: 6px;">BANK TRANSFER / PAYMENT DETAILS:</div>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                ${bankAccounts.slice(0, 3).map(acc => `
+                    <div style="flex: 1; min-width: 170px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; font-size: 10.5px; line-height: 1.45;">
+                        <div style="font-weight: 800; color: #0f172a; font-size: 11px;">${esc(acc.bank_name || 'Bank')}</div>
+                        ${acc.account_title ? `<div style="color: #475569;">Title: ${esc(acc.account_title)}</div>` : ''}
+                        <div style="font-weight: 700; color: #1e293b; font-family: monospace;">A/C: ${esc(acc.account_number || '')}</div>
+                        ${acc.iban ? `<div style="color: #64748b; font-family: monospace; font-size: 9.5px;">IBAN: ${esc(acc.iban)}</div>` : ''}
+                    </div>
+                `).join('')}
+            </div>
+        </div>` : '';
+
+    return `<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <title>Statement of Accounts - ${esc(custTitle)}</title>
+    <style>
+        @page { size: A4 portrait; margin: 12mm; }
+        * { box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #111827; margin: 0; padding: 0; background: #ffffff; }
+        table { width: 100%; border-collapse: collapse; }
+        thead { display: table-header-group; }
+        tr { page-break-inside: avoid; }
+    </style>
+</head>
+<body>
+    <div style="text-align: right; margin-bottom: 14px;">
+        <div style="font-size: 19px; font-weight: 900; color: #111827;">${esc(shopName)}</div>
+        <div style="font-size: 12px; color: #4b5563; margin-top: 2px;">${esc(shopAddress)}</div>
+        ${shopPhone ? `<div style="font-size: 12px; color: #4b5563;">${esc(shopPhone)}</div>` : ''}
+        ${shopEmail ? `<div style="font-size: 12px; color: #4b5563;">${esc(shopEmail)}</div>` : ''}
+    </div>
+
+    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 18px;">
+        <div>
+            <div style="font-size: 12px; font-weight: 700; color: #6b7280;">To</div>
+            <div style="font-size: 16px; font-weight: 800; color: #111827; margin-top: 2px;">${esc(custTitle)}</div>
+            ${custSubName ? `<div style="font-size: 12.5px; font-weight: 600; color: #374151;">${esc(custSubName)}</div>` : ''}
+            <div style="font-size: 12px; color: #4b5563; margin-top: 2px;">${esc(custAddr)}</div>
+            ${custPhone ? `<div style="font-size: 12px; color: #4b5563; font-family: monospace;">${esc(custPhone)}</div>` : ''}
+        </div>
+        <div style="text-align: right; min-width: 240px;">
+            <div style="font-size: 22px; font-weight: 900; color: #111827; letter-spacing: -0.3px;">Statement of Accounts</div>
+            <div style="border-top: 1.5px solid #111827; border-bottom: 1.5px solid #111827; padding: 5px 0; margin-top: 6px; font-size: 12px; font-weight: 600; color: #374151;">
+                ${esc(rangeFrom)} To ${esc(rangeTo)}
+            </div>
+        </div>
+    </div>
+
+    <table>
+        <thead>
+            <tr style="background: #373737; color: #ffffff;">
+                <th style="padding: 8px; text-align: left; font-size: 11.5px; font-weight: 700;">Date</th>
+                <th style="padding: 8px; text-align: left; font-size: 11.5px; font-weight: 700;">Transactions</th>
+                <th style="padding: 8px; text-align: left; font-size: 11.5px; font-weight: 700;">Details</th>
+                <th style="padding: 8px; text-align: right; font-size: 11.5px; font-weight: 700;">Amount</th>
+                <th style="padding: 8px; text-align: right; font-size: 11.5px; font-weight: 700;">Payments</th>
+                <th style="padding: 8px; text-align: right; font-size: 11.5px; font-weight: 700;">Balance</th>
+            </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+        ${totalSectionHtml}
+    </table>
+
+    ${balanceWordsHtml}
+    ${bankHtml}
+
+    <div style="margin-top: 22px; border-top: 1px solid #d1d5db; padding-top: 10px; font-size: 10.5px; color: #6b7280;">
+        <div>Note: This is a computer-generated statement of account. Please report discrepancies within 7 days.</div>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px; color: #374151;">
+            <strong style="font-size: 11px;">Thank you for your business and partnership!</strong>
+            <span>Authorized Signature &amp; Stamp: ______________________</span>
+        </div>
+    </div>
+    <script>window.onload = function() { window.print(); window.close(); }</script>
+</body>
+</html>`;
+}
+
+
+/**
+ * Generates a crisp 480x180 JPEG preview card (base64, without data-URI prefix) for WhatsApp Statement PDFs.
+ * Runs natively in Chromium/Electron canvas so it works 100% in packaged production builds without needing sharp.
+ */
+export function generateStatementThumbnailBase64(settings = {}, customer = {}, dateRangeStr = '') {
+    try {
+        if (typeof document === 'undefined') return null;
+        const canvas = document.createElement('canvas');
+        canvas.width = 480;
+        canvas.height = 180;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, 480, 180);
+
+        const shopName = (settings?.shop_name && String(settings.shop_name).trim()) || 'Hilal Foods Solutions';
+        const shopAddress = (settings?.shop_address && String(settings.shop_address).trim()) || 'Main Bazaar, Timergara, KP';
+        const shopContact = (settings?.shop_email || settings?.shop_phone || 'hilalwholesaler@gmail.com').trim();
+
+        const custName = (customer?.business_name || customer?.name || 'Valued Client').trim();
+        const custAddress = (customer?.address || 'Timergara').trim();
+        const rangeText = (dateRangeStr && String(dateRangeStr).trim()) || 'Current Statement';
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#1f2937';
+        ctx.font = '700 12px -apple-system, BlinkMacSystemFont, Arial, sans-serif';
+        ctx.fillText(shopName, 455, 30);
+
+        ctx.fillStyle = '#6b7280';
+        ctx.font = '400 8.5px -apple-system, BlinkMacSystemFont, Arial, sans-serif';
+        ctx.fillText(shopAddress, 455, 44);
+        ctx.fillText('Pakistan', 455, 56);
+        ctx.fillText(shopContact, 455, 68);
+
+        ctx.fillStyle = '#111827';
+        ctx.font = '800 13px -apple-system, BlinkMacSystemFont, Arial, sans-serif';
+        ctx.fillText('Statement of Accounts', 455, 98);
+
+        ctx.strokeStyle = '#111827';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(280, 104);
+        ctx.lineTo(455, 104);
+        ctx.stroke();
+
+        ctx.fillStyle = '#4b5563';
+        ctx.font = '400 8.5px -apple-system, BlinkMacSystemFont, Arial, sans-serif';
+        ctx.fillText(rangeText, 455, 117);
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#9ca3af';
+        ctx.font = '400 9px -apple-system, BlinkMacSystemFont, Arial, sans-serif';
+        ctx.fillText('To', 25, 62);
+
+        ctx.fillStyle = '#1f2937';
+        ctx.font = '700 11px -apple-system, BlinkMacSystemFont, Arial, sans-serif';
+        ctx.fillText(custName, 25, 78);
+
+        ctx.fillStyle = '#4b5563';
+        ctx.font = '400 9px -apple-system, BlinkMacSystemFont, Arial, sans-serif';
+        ctx.fillText(custAddress, 25, 92);
+
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+        return dataUrl.split(',')[1] || null;
+    } catch {
+        return null;
+    }
 }

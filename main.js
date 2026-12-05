@@ -468,23 +468,29 @@ app.on('ready', () => {
   
   if (!isDev) {
     protocol.registerFileProtocol('app', (request, callback) => {
-      let url = request.url.replace('app://./', '').replace('app://', '').replace(/^\//, '');
+      // Strip protocol, query string (?...), and hash (#...) before resolving local file path
+      let rawUrl = request.url.replace(/^app:\/\/\.\//i, '').replace(/^app:\/\//i, '');
+      rawUrl = rawUrl.split('#')[0].split('?')[0].replace(/^\/+/, '');
       const fs = require('fs');
-      
-      let decodedPath = decodeURIComponent(url);
+
+      let decodedPath = decodeURIComponent(rawUrl);
       if (decodedPath === '.' || decodedPath === './' || decodedPath === '' || decodedPath === '/') {
         decodedPath = 'index.html';
       }
-      
-      const fullPath = path.join(__dirname, 'frontend/out', decodedPath);
+
+      const outRoot = path.join(__dirname, 'frontend/out');
+      const fullPath = path.join(outRoot, decodedPath);
       if (fs.existsSync(fullPath) && fs.lstatSync(fullPath).isDirectory()) {
         callback({ path: path.join(fullPath, 'index.html') });
-      } else if (!fs.existsSync(fullPath) && !fullPath.includes('.')) {
-        const altPath = path.join(fullPath, 'index.html');
-        if (fs.existsSync(altPath)) {
-          callback({ path: altPath });
+      } else if (!fs.existsSync(fullPath) && !path.extname(fullPath)) {
+        const altIndex = path.join(fullPath, 'index.html');
+        const altHtml = `${fullPath}.html`;
+        if (fs.existsSync(altIndex)) {
+          callback({ path: altIndex });
+        } else if (fs.existsSync(altHtml)) {
+          callback({ path: altHtml });
         } else {
-          callback({ path: fullPath });
+          callback({ path: path.join(outRoot, 'index.html') });
         }
       } else {
         callback({ path: fullPath });

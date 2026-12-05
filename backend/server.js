@@ -451,8 +451,150 @@ function invalidateProductsCache() {
 }
 
 // Category -> Product -> Variant / SKU -> Packaging -> Unit
+// Supports both fast server-side paginated/searchable queries (for 10,000+ items) and legacy full-list mode
 app.get('/api/products', (req, res) => {
-    // Return cached list if available and fresh
+    const isPaginated = (
+        req.query.paginated === 'true' ||
+        req.query.page !== undefined ||
+        req.query.limit !== undefined ||
+        req.query.search !== undefined ||
+        req.query.category_id !== undefined ||
+        req.query.category_ids !== undefined ||
+        req.query.essential !== undefined
+    );
+
+    if (isPaginated) {
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 60));
+        const offset = (page - 1) * limit;
+        const search = String(req.query.search || '').trim().toLowerCase();
+        const essentialOnly = req.query.essential === 'true' || req.query.essential === '1';
+
+        const whereClauses = ['p.is_deleted = 0', 'v.is_deleted = 0'];
+        const params = [];
+
+        if (essentialOnly) {
+            whereClauses.push('COALESCE(p.is_essential, 0) = 1');
+        }
+
+        if (req.query.category_ids) {
+            const catIds = String(req.query.category_ids)
+                .split(',')
+                .map(x => parseInt(x.trim(), 10))
+                .filter(n => !isNaN(n) && n > 0);
+            if (catIds.length > 0) {
+                whereClauses.push(`p.category_id IN (${catIds.map(() => '?').join(',')})`);
+                params.push(...catIds);
+            }
+        } else if (req.query.category_id) {
+            const cid = parseInt(req.query.category_id, 10);
+            if (!isNaN(cid) && cid > 0) {
+                whereClauses.push('p.category_id = ?');
+                params.push(cid);
+            }
+        }
+
+        if (search) {
+            const like = `%${search}%`;
+            whereClauses.push(`(
+                LOWER(p.name) LIKE ? OR
+                LOWER(COALESCE(v.sku, '')) LIKE ? OR
+                LOWER(COALESCE(v.barcode, '')) LIKE ? OR
+                LOWER(COALESCE(v.variant_name, '')) LIKE ? OR
+                LOWER(c.name) LIKE ? OR
+                EXISTS (
+                    SELECT 1 FROM product_packagings pp_s
+                    WHERE pp_s.variant_id = v.id AND LOWER(COALESCE(pp_s.barcode, '')) LIKE ?
+                )
+            )`);
+            params.push(like, like, like, like, like, like);
+        }
+
+        const whereSql = whereClauses.join(' AND ');
+
+        const countQuery = `
+            SELECT COUNT(*) as total
+            FROM products p
+            JOIN categories c ON p.category_id = c.id
+            JOIN product_variants v ON p.id = v.product_id
+            WHERE ${whereSql}
+        `;
+
+        return db.get(countQuery, params, (cntErr, cntRow) => {
+            if (cntErr) return res.status(500).json({ error: cntErr.message });
+            const total = cntRow ? Number(cntRow.total) : 0;
+            const totalPages = Math.max(1, Math.ceil(total / limit));
+
+            if (total === 0) {
+                return res.json({ data: [], pagination: { total: 0, page, limit, totalPages: 1 } });
+            }
+
+            const dataQuery = `
+                SELECT 
+                    p.id as product_id, p.uuid as product_uuid, p.name as product_name, p.image, p.description,
+                    COALESCE(p.is_essential, 0) as is_essential,
+                    c.id as category_id, c.name as category_name,
+                    b.id as brand_id, b.name as brand_name,
+                    v.id as variant_id, v.uuid as variant_uuid, v.sku, v.barcode as variant_barcode, 
+                    v.variant_name, v.minimum_stock, v.reorder_level, v.is_loose_allowed, v.current_stock, v.expiry_date,
+                    v.base_unit_id, u.id as unit_id, u.name as unit_name, u.symbol as unit_symbol
+                FROM products p
+                JOIN categories c ON p.category_id = c.id
+                LEFT JOIN brands b ON p.brand_id = b.id
+                JOIN product_variants v ON p.id = v.product_id
+                JOIN units u ON v.base_unit_id = u.id
+                WHERE ${whereSql}
+                ORDER BY COALESCE(p.is_essential, 0) DESC, p.name ASC, v.variant_name ASC
+                LIMIT ? OFFSET ?
+            `;
+
+            db.all(dataQuery, [...params, limit, offset], (err, rows) => {
+                if (err) return res.status(500).json({ error: err.message });
+                if (!rows || rows.length === 0) {
+                    return res.json({ data: [], pagination: { total, page, limit, totalPages } });
+                }
+
+                const variantIds = rows.map(r => r.variant_id);
+                const placeholders = variantIds.map(() => '?').join(',');
+                db.all(`
+                    SELECT pp.*, pt.name as packaging_name 
+                    FROM product_packagings pp
+                    JOIN packaging_types pt ON pp.packaging_type_id = pt.id
+                    WHERE pp.variant_id IN (${placeholders})
+                    ORDER BY pp.conversion_factor ASC
+                `, variantIds, (pErr, packagings) => {
+                    if (pErr) return res.status(500).json({ error: pErr.message });
+
+                    const packagingMap = {};
+                    (packagings || []).forEach(pack => {
+                        if (!packagingMap[pack.variant_id]) packagingMap[pack.variant_id] = [];
+                        if (!packagingMap[pack.variant_id].some(p => p.packaging_type_id === pack.packaging_type_id)) {
+                            packagingMap[pack.variant_id].push(pack);
+                        }
+                    });
+
+                    const productsList = rows.map(row => {
+                        const uSymbol = row.unit_symbol || row.unit_name || 'pcs';
+                        const vPacks = (packagingMap[row.variant_id] || []).map(p => {
+                            let displayPackName = p.packaging_name;
+                            if (p.conversion_factor === 1 && (p.packaging_name === 'Piece' || p.packaging_name === 'Unit')) {
+                                displayPackName = uSymbol.toUpperCase();
+                            }
+                            return { ...p, packaging_name: displayPackName };
+                        });
+                        return { ...row, packagings: vPacks };
+                    });
+
+                    return res.json({
+                        data: productsList,
+                        pagination: { total, page, limit, totalPages }
+                    });
+                });
+            });
+        });
+    }
+
+    // Legacy non-paginated mode: return cached list if available and fresh
     if (cachedProductsList && (Date.now() - cachedProductsTimestamp < PRODUCTS_CACHE_TTL_MS)) {
         return res.json(cachedProductsList);
     }
@@ -805,29 +947,262 @@ app.delete('/api/products/:variant_id', authenticateToken, requireAdmin, (req, r
     });
 });
 
-// Barcode scanner quick lookup
+// Barcode scanner quick lookup (returns full product+packagings object for instant POS add even with 10,000+ items)
 app.get('/api/products/barcode/:barcode', (req, res) => {
-    const { barcode } = req.params;
+    const rawCode = String(req.params.barcode || '').trim();
+    if (!rawCode) return res.status(400).json({ error: 'Barcode required' });
+    const lowerCode = rawCode.toLowerCase();
+
     const query = `
         SELECT 
-            v.id as variant_id, v.sku, v.variant_name, v.current_stock,
-            p.name as product_name, c.name as category_name, u.name as unit_name,
-            pp.id as packaging_id, pp.packaging_type_id, pp.conversion_factor, pp.selling_price, pp.purchase_price,
-            pt.name as packaging_name
-        FROM product_packagings pp
-        JOIN product_variants v ON pp.variant_id = v.id
+            p.id as product_id, p.uuid as product_uuid, p.name as product_name, p.image, p.description,
+            COALESCE(p.is_essential, 0) as is_essential,
+            c.id as category_id, c.name as category_name,
+            b.id as brand_id, b.name as brand_name,
+            v.id as variant_id, v.uuid as variant_uuid, v.sku, v.barcode as variant_barcode, 
+            v.variant_name, v.minimum_stock, v.reorder_level, v.is_loose_allowed, v.current_stock, v.expiry_date,
+            v.base_unit_id, u.id as unit_id, u.name as unit_name, u.symbol as unit_symbol,
+            (
+                SELECT pp_m.id FROM product_packagings pp_m
+                WHERE pp_m.variant_id = v.id AND LOWER(TRIM(COALESCE(pp_m.barcode, ''))) = ?
+                LIMIT 1
+            ) as matched_packaging_id
+        FROM product_variants v
         JOIN products p ON v.product_id = p.id
         JOIN categories c ON p.category_id = c.id
+        LEFT JOIN brands b ON p.brand_id = b.id
         JOIN units u ON v.base_unit_id = u.id
-        JOIN packaging_types pt ON pp.packaging_type_id = pt.id
-        WHERE pp.barcode = ? OR v.barcode = ? OR v.sku = ?
+        WHERE v.is_deleted = 0 AND p.is_deleted = 0
+          AND (
+              LOWER(TRIM(COALESCE(v.barcode, ''))) = ?
+              OR LOWER(TRIM(COALESCE(v.sku, ''))) = ?
+              OR EXISTS (
+                  SELECT 1 FROM product_packagings pp_x
+                  WHERE pp_x.variant_id = v.id AND LOWER(TRIM(COALESCE(pp_x.barcode, ''))) = ?
+              )
+          )
         LIMIT 1
     `;
-    db.get(query, [barcode, barcode, barcode], (err, row) => {
+    db.get(query, [lowerCode, lowerCode, lowerCode, lowerCode], (err, row) => {
         if (err) return res.status(500).json({ error: err.message });
         if (!row) return res.status(404).json({ error: 'Product SKU or barcode not found' });
-        res.json(row);
+
+        db.all(`
+            SELECT pp.*, pt.name as packaging_name
+            FROM product_packagings pp
+            JOIN packaging_types pt ON pp.packaging_type_id = pt.id
+            WHERE pp.variant_id = ?
+            ORDER BY pp.conversion_factor ASC
+        `, [row.variant_id], (pErr, packagings) => {
+            if (pErr) return res.status(500).json({ error: pErr.message });
+            const uSymbol = row.unit_symbol || row.unit_name || 'pcs';
+            const vPacks = (packagings || []).map(p => {
+                let displayPackName = p.packaging_name;
+                if (p.conversion_factor === 1 && (p.packaging_name === 'Piece' || p.packaging_name === 'Unit')) {
+                    displayPackName = uSymbol.toUpperCase();
+                }
+                return { ...p, packaging_name: displayPackName };
+            });
+            const matchedPack = row.matched_packaging_id
+                ? vPacks.find(pk => pk.id === row.matched_packaging_id) || null
+                : null;
+            res.json({
+                ...row,
+                packagings: vPacks,
+                matched_packaging: matchedPack
+            });
+        });
     });
+});
+
+// Bulk CSV/Excel Product Import (transactional — imports thousands of mini-mart items in seconds)
+app.post('/api/products/bulk-import', authenticateToken, requireAdmin, async (req, res) => {
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (items.length === 0) {
+        return res.status(400).json({ error: 'No items provided for import' });
+    }
+    if (items.length > 20000) {
+        return res.status(400).json({ error: 'Maximum 20,000 items per batch. Split larger files into batches.' });
+    }
+
+    const dbGet = (sql, params = []) => new Promise((resolve, reject) => {
+        db.get(sql, params, (err, row) => (err ? reject(err) : resolve(row)));
+    });
+    const dbAll = (sql, params = []) => new Promise((resolve, reject) => {
+        db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows || [])));
+    });
+    const dbRun = (sql, params = []) => new Promise((resolve, reject) => {
+        db.run(sql, params, function (err) {
+            if (err) reject(err);
+            else resolve({ lastID: this.lastID, changes: this.changes });
+        });
+    });
+
+    try {
+        // Preload lookup maps for Categories, Units, Packaging Types, and existing SKUs/barcodes
+        const [cats, units, packTypes, existingVariants] = await Promise.all([
+            dbAll(`SELECT id, name FROM categories WHERE is_deleted = 0`),
+            dbAll(`SELECT id, name, symbol FROM units`),
+            dbAll(`SELECT id, name FROM packaging_types`),
+            dbAll(`SELECT id, LOWER(TRIM(COALESCE(sku, ''))) as sku, LOWER(TRIM(COALESCE(barcode, ''))) as barcode FROM product_variants WHERE is_deleted = 0`)
+        ]);
+
+        const catMap = new Map();
+        cats.forEach(c => catMap.set(String(c.name || '').trim().toLowerCase(), c.id));
+
+        const unitMap = new Map();
+        units.forEach(u => {
+            if (u.name) unitMap.set(String(u.name).trim().toLowerCase(), u.id);
+            if (u.symbol) unitMap.set(String(u.symbol).trim().toLowerCase(), u.id);
+        });
+
+        const packTypeMap = new Map();
+        packTypes.forEach(pt => packTypeMap.set(String(pt.name || '').trim().toLowerCase(), pt.id));
+
+        const existingSkus = new Set();
+        const existingBarcodes = new Set();
+        existingVariants.forEach(v => {
+            if (v.sku) existingSkus.add(v.sku);
+            if (v.barcode) existingBarcodes.add(v.barcode);
+        });
+
+        const getOrCreateCategory = async (nameRaw) => {
+            const name = String(nameRaw || 'General').trim() || 'General';
+            const key = name.toLowerCase();
+            if (catMap.has(key)) return catMap.get(key);
+            const r = await dbRun(
+                `INSERT INTO categories (uuid, name, is_deleted) VALUES (?, ?, 0)`,
+                [crypto.randomUUID(), name]
+            );
+            catMap.set(key, r.lastID);
+            return r.lastID;
+        };
+
+        const getOrCreateUnit = async (unitRaw) => {
+            const name = String(unitRaw || 'Piece').trim() || 'Piece';
+            const key = name.toLowerCase();
+            if (unitMap.has(key)) return unitMap.get(key);
+            const sym = name.length <= 4 ? name.toLowerCase() : name.slice(0, 3).toLowerCase();
+            const r = await dbRun(
+                `INSERT INTO units (uuid, name, symbol) VALUES (?, ?, ?)`,
+                [crypto.randomUUID(), name, sym]
+            );
+            unitMap.set(key, r.lastID);
+            return r.lastID;
+        };
+
+        const getOrCreatePackType = async (ptRaw) => {
+            const name = String(ptRaw || 'Piece').trim() || 'Piece';
+            const key = name.toLowerCase();
+            if (packTypeMap.has(key)) return packTypeMap.get(key);
+            const r = await dbRun(
+                `INSERT INTO packaging_types (uuid, name) VALUES (?, ?)`,
+                [crypto.randomUUID(), name]
+            );
+            packTypeMap.set(key, r.lastID);
+            return r.lastID;
+        };
+
+        let imported = 0;
+        let skipped = 0;
+        const errors = [];
+
+        await dbRun('BEGIN TRANSACTION');
+        try {
+            const defaultPiecePackId = await getOrCreatePackType('Piece');
+
+            for (let i = 0; i < items.length; i++) {
+                const it = items[i] || {};
+                const name = String(it.name || it.product_name || '').trim();
+                if (!name) {
+                    skipped++;
+                    continue;
+                }
+
+                const barcode = String(it.barcode || '').trim();
+                let sku = String(it.sku || '').trim();
+                if (!sku) {
+                    sku = barcode || `SKU-${Date.now().toString(36).toUpperCase()}-${i + 1}`;
+                }
+
+                // Avoid duplicate SKU / barcode collisions
+                if (existingSkus.has(sku.toLowerCase()) || (barcode && existingBarcodes.has(barcode.toLowerCase()))) {
+                    skipped++;
+                    continue;
+                }
+
+                const categoryId = await getOrCreateCategory(it.category || it.category_name || 'General');
+                const baseUnitId = await getOrCreateUnit(it.unit || it.base_unit || 'Piece');
+
+                const purchasePrice = Math.max(0, parseFloat(it.purchase_price) || 0);
+                const sellingPrice = Math.max(0, parseFloat(it.selling_price || it.wholesale_price || it.price) || 0);
+                const stock = parseFloat(it.stock || it.initial_stock || it.current_stock) || 0;
+                const minStock = Math.max(0, parseFloat(it.minimum_stock || it.min_stock) || 5);
+                const variantName = String(it.variant_name || 'Standard').trim() || 'Standard';
+                const expiryDate = (it.expiry_date && String(it.expiry_date).trim()) ? String(it.expiry_date).trim() : null;
+
+                const prodRes = await dbRun(
+                    `INSERT INTO products (uuid, category_id, name, description, is_deleted) VALUES (?, ?, ?, ?, 0)`,
+                    [crypto.randomUUID(), categoryId, name, String(it.description || '').trim()]
+                );
+
+                const varRes = await dbRun(
+                    `INSERT INTO product_variants (uuid, product_id, variant_name, sku, barcode, base_unit_id, minimum_stock, reorder_level, is_loose_allowed, current_stock, expiry_date, is_deleted)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 0)`,
+                    [crypto.randomUUID(), prodRes.lastID, variantName, sku, barcode || null, baseUnitId, minStock, minStock, stock, expiryDate]
+                );
+
+                await dbRun(
+                    `INSERT INTO product_packagings (uuid, variant_id, packaging_type_id, conversion_factor, purchase_price, selling_price, barcode, is_default)
+                     VALUES (?, ?, ?, 1, ?, ?, ?, 1)`,
+                    [crypto.randomUUID(), varRes.lastID, defaultPiecePackId, purchasePrice, sellingPrice, barcode || null]
+                );
+
+                // Optional secondary packaging (e.g. Carton / Box with conversion factor > 1)
+                const secFactor = parseFloat(it.secondary_factor || it.carton_qty) || 0;
+                if (secFactor > 1) {
+                    const secPackId = await getOrCreatePackType(it.secondary_pack_name || 'Carton');
+                    const secPurchase = parseFloat(it.secondary_purchase_price) || (purchasePrice * secFactor);
+                    const secSelling = parseFloat(it.secondary_selling_price) || (sellingPrice * secFactor);
+                    const secBarcode = String(it.secondary_barcode || '').trim() || null;
+                    await dbRun(
+                        `INSERT INTO product_packagings (uuid, variant_id, packaging_type_id, conversion_factor, purchase_price, selling_price, barcode, is_default)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
+                        [crypto.randomUUID(), varRes.lastID, secPackId, secFactor, secPurchase, secSelling, secBarcode]
+                    );
+                }
+
+                if (stock !== 0) {
+                    await dbRun(
+                        `INSERT INTO stock_movements (uuid, variant_id, type, quantity, balance_after, notes, user_id)
+                         VALUES (?, ?, 'opening', ?, ?, 'Bulk CSV Import', ?)`,
+                        [crypto.randomUUID(), varRes.lastID, stock, stock, req.user?.id || null]
+                    );
+                }
+
+                existingSkus.add(sku.toLowerCase());
+                if (barcode) existingBarcodes.add(barcode.toLowerCase());
+                imported++;
+            }
+
+            await dbRun('COMMIT');
+        } catch (txErr) {
+            await dbRun('ROLLBACK').catch(() => { });
+            throw txErr;
+        }
+
+        invalidateProductsCache();
+        res.json({
+            success: true,
+            imported,
+            skipped,
+            totalReceived: items.length,
+            errors
+        });
+    } catch (e) {
+        console.error('[Bulk Import] Error:', e.message);
+        res.status(500).json({ error: e.message || 'Bulk import failed' });
+    }
 });
 
 // ─── INVENTORY & STOCK LEDGER (WITH SERVER-SIDE PAGINATION) ───────────────────
@@ -1724,7 +2099,7 @@ app.get('/api/sales', (req, res) => {
                     WHERE si.sale_id = s.id
                 ), 0) as total_cost,
                 ROUND(
-                    COALESCE(s.net_amount, 0) - COALESCE((
+                    (COALESCE(s.net_amount, 0) - COALESCE(s.additional_charges, 0)) - COALESCE((
                         SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
                         FROM sale_items si
                         LEFT JOIN product_packagings pp ON pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id
@@ -1732,15 +2107,15 @@ app.get('/api/sales', (req, res) => {
                     ), 0), 2
                 ) as profit,
                 CASE 
-                    WHEN COALESCE(s.net_amount, 0) > 0 THEN
+                    WHEN (COALESCE(s.net_amount, 0) - COALESCE(s.additional_charges, 0)) > 0 THEN
                         ROUND(
                             (
-                                (COALESCE(s.net_amount, 0) - COALESCE((
+                                ((COALESCE(s.net_amount, 0) - COALESCE(s.additional_charges, 0)) - COALESCE((
                                     SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
                                     FROM sale_items si
                                     LEFT JOIN product_packagings pp ON pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id
                                     WHERE si.sale_id = s.id
-                                ), 0)) / s.net_amount
+                                ), 0)) / (COALESCE(s.net_amount, 0) - COALESCE(s.additional_charges, 0))
                             ) * 100, 1
                         )
                     ELSE 0
@@ -1766,7 +2141,7 @@ app.get('/api/sales', (req, res) => {
             COUNT(*) as total_count,
             COALESCE(SUM(COALESCE(s.gross_amount, s.net_amount + COALESCE(s.discount, 0) + COALESCE(s.special_discount, 0))), 0) as totalSale,
             ROUND(COALESCE(SUM(
-                COALESCE(s.net_amount, 0) - COALESCE((
+                (COALESCE(s.net_amount, 0) - COALESCE(s.additional_charges, 0)) - COALESCE((
                     SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
                     FROM sale_items si
                     LEFT JOIN product_packagings pp ON pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id
@@ -1777,6 +2152,7 @@ app.get('/api/sales', (req, res) => {
             COALESCE(SUM(MAX(0, s.net_amount - COALESCE(s.initial_amount_paid, s.amount_paid))), 0) as newDuesAdded,
             COALESCE(SUM(COALESCE(s.remaining_balance, s.net_amount - COALESCE(s.amount_paid, 0))), 0) as totalPendingDues,
             COALESCE(SUM(COALESCE(s.discount, 0) + COALESCE(s.special_discount, 0)), 0) as totalDiscount,
+            COALESCE(SUM(COALESCE(s.additional_charges, 0)), 0) as totalAdditionalCharges,
             COALESCE(SUM(CASE WHEN COALESCE(s.remaining_balance, 0) <= 0.01 AND COALESCE(s.net_amount, 0) > 0 THEN 1 ELSE 0 END), 0) as paid_count,
             COALESCE(SUM(CASE WHEN COALESCE(s.amount_paid, 0) > 0 AND COALESCE(s.remaining_balance, 0) > 0.01 THEN 1 ELSE 0 END), 0) as partial_count,
             COALESCE(SUM(CASE WHEN COALESCE(s.amount_paid, 0) <= 0 AND COALESCE(s.remaining_balance, s.net_amount, 0) > 0.01 THEN 1 ELSE 0 END), 0) as pending_count
@@ -1865,6 +2241,7 @@ app.get('/api/sales', (req, res) => {
                     newDuesAdded: summaryRow ? Number(summaryRow.newDuesAdded) : 0,
                     totalPendingDues: summaryRow ? Number(summaryRow.totalPendingDues) : 0,
                     totalDiscount: summaryRow ? Number(summaryRow.totalDiscount) : 0,
+                    totalAdditionalCharges: summaryRow ? Number(summaryRow.totalAdditionalCharges) : 0,
                     statusCounts: {
                         ALL: summaryRow ? Number(summaryRow.total_count) : 0,
                         PAID: summaryRow ? Number(summaryRow.paid_count) : 0,
@@ -1961,7 +2338,7 @@ app.get('/api/sales', (req, res) => {
                                 WHERE si.sale_id = s.id
                             ), 0) as total_cost,
                             ROUND(
-                                COALESCE(s.net_amount, 0) - COALESCE((
+                                (COALESCE(s.net_amount, 0) - COALESCE(s.additional_charges, 0)) - COALESCE((
                                     SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
                                     FROM sale_items si
                                     LEFT JOIN product_packagings pp ON pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id
@@ -1969,15 +2346,15 @@ app.get('/api/sales', (req, res) => {
                                 ), 0), 2
                             ) as profit,
                             CASE 
-                                WHEN COALESCE(s.net_amount, 0) > 0 THEN
+                                WHEN (COALESCE(s.net_amount, 0) - COALESCE(s.additional_charges, 0)) > 0 THEN
                                     ROUND(
                                         (
-                                            (COALESCE(s.net_amount, 0) - COALESCE((
+                                            ((COALESCE(s.net_amount, 0) - COALESCE(s.additional_charges, 0)) - COALESCE((
                                                 SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
                                                 FROM sale_items si
                                                 LEFT JOIN product_packagings pp ON pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id
                                                 WHERE si.sale_id = s.id
-                                            ), 0)) / s.net_amount
+                                            ), 0)) / (COALESCE(s.net_amount, 0) - COALESCE(s.additional_charges, 0))
                                         ) * 100, 1
                                     )
                                 ELSE 0
@@ -2814,7 +3191,8 @@ HAVING(total_bought - already_returned) > 0.0001
 
 app.get('/api/customers/:id/statement-pdf', (req, res) => {
     const { id } = req.params;
-    const { startDate, endDate } = req.query;
+    const { startDate, endDate, includeTotal } = req.query;
+    const includeTotalAmount = includeTotal !== 'false' && includeTotal !== '0';
     db.get("SELECT * FROM customers WHERE id = ?", [id], (err, customer) => {
         if (err || !customer) return res.status(404).send('Customer not found');
 
@@ -2855,7 +3233,8 @@ app.get('/api/customers/:id/statement-pdf', (req, res) => {
                         shopEmail,
                         startDate: filteredObj.startDate,
                         endDate: filteredObj.endDate,
-                        closingBalance: isDateFiltered ? filteredObj.closingBalance : undefined
+                        closingBalance: isDateFiltered ? filteredObj.closingBalance : undefined,
+                        includeTotalAmount
                     }
                 );
                 const safeName = (customer.name || 'Customer').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -4410,7 +4789,8 @@ app.get('/api/reports/financial-summary', (req, res) => {
 SELECT
 COUNT(s.id) as sale_count,
     IFNULL(SUM(s.gross_amount), 0) as total_gross_sale,
-    IFNULL(SUM(s.discount), 0) as total_discount,
+    IFNULL(SUM(COALESCE(s.discount, 0) + COALESCE(s.special_discount, 0)), 0) as total_discount,
+    IFNULL(SUM(COALESCE(s.additional_charges, 0)), 0) as total_additional_charges,
     IFNULL(SUM(s.net_amount), 0) as total_net_sale,
     IFNULL(SUM(COALESCE(s.initial_amount_paid, s.amount_paid)), 0) as sales_cash_paid,
     IFNULL(SUM(s.net_amount - COALESCE(s.initial_amount_paid, s.amount_paid)), 0) as new_dues_added,
@@ -4423,7 +4803,7 @@ COUNT(s.id) as sale_count,
     ), 0)
             ), 0) as total_cogs,
     IFNULL(SUM(
-        s.net_amount - COALESCE((
+        (COALESCE(s.net_amount, 0) - COALESCE(s.additional_charges, 0)) - COALESCE((
             SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
                     FROM sale_items si
                     LEFT JOIN product_packagings pp ON pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id
@@ -4433,7 +4813,7 @@ COUNT(s.id) as sale_count,
     IFNULL(SUM(
         CASE 
                     WHEN s.net_amount > 0 AND(${pendingDueExpr}) > 0 THEN
-        (s.net_amount - COALESCE((
+        ((COALESCE(s.net_amount, 0) - COALESCE(s.additional_charges, 0)) - COALESCE((
             SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
                             FROM sale_items si
                             LEFT JOIN product_packagings pp ON pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id
@@ -4454,7 +4834,7 @@ IFNULL(SUM(p.amount), 0) as recovered_dues,
             CASE 
                         --1. Exact match on sale invoice
                         WHEN s.id IS NOT NULL AND s.net_amount > 0 THEN
-                            MAX(0.0, (s.net_amount - COALESCE((
+                            MAX(0.0, ((COALESCE(s.net_amount, 0) - COALESCE(s.additional_charges, 0)) - COALESCE((
                 SELECT SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0))
                                 FROM sale_items si
                                 LEFT JOIN product_packagings pp ON pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id
@@ -4464,7 +4844,7 @@ IFNULL(SUM(p.amount), 0) as recovered_dues,
 --2. Customer average margin if no invoice match
                         ELSE COALESCE(
     (
-        SELECT(SUM(cs.net_amount) - SUM(COALESCE((
+        SELECT(SUM(COALESCE(cs.net_amount, 0) - COALESCE(cs.additional_charges, 0)) - SUM(COALESCE((
             SELECT SUM(csi.quantity * COALESCE(cpp.purchase_price, (SELECT cpp2.purchase_price FROM product_packagings cpp2 WHERE cpp2.variant_id = csi.variant_id AND cpp2.is_default = 1 LIMIT 1), 0))
                                     FROM sale_items csi
                                     LEFT JOIN product_packagings cpp ON cpp.variant_id = csi.variant_id AND cpp.packaging_type_id = csi.packaging_type_id
@@ -4475,7 +4855,7 @@ IFNULL(SUM(p.amount), 0) as recovered_dues,
                             ),
 --3. Store - wide historical average margin
     (
-        SELECT(SUM(asale.net_amount) - SUM(COALESCE((
+        SELECT(SUM(COALESCE(asale.net_amount, 0) - COALESCE(asale.additional_charges, 0)) - SUM(COALESCE((
             SELECT SUM(asi.quantity * COALESCE(app.purchase_price, (SELECT app2.purchase_price FROM product_packagings app2 WHERE app2.variant_id = asi.variant_id AND app2.is_default = 1 LIMIT 1), 0))
                                     FROM sale_items asi
                                     LEFT JOIN product_packagings app ON app.variant_id = asi.variant_id AND app.packaging_type_id = asi.packaging_type_id
@@ -4547,6 +4927,7 @@ WHERE(sr.status IS NULL OR sr.status != 'void') ${returnDateClause}
                         const totalSale = salesRow ? (Number(salesRow.total_gross_sale) || (Number(salesRow.total_net_sale) + Number(salesRow.total_discount))) : 0;
                         const netSale = salesRow ? Number(salesRow.total_net_sale) : 0;
                         const discount = salesRow ? Number(salesRow.total_discount) : 0;
+                        const additionalCharges = salesRow ? Number(salesRow.total_additional_charges) : 0;
                         const grossNewDuesAdded = salesRow ? Number(salesRow.new_dues_added) : 0;
                         const salesCashPaid = salesRow ? Number(salesRow.sales_cash_paid) : 0;
                         const saleCount = salesRow ? Number(salesRow.sale_count) : 0;
@@ -4579,6 +4960,7 @@ WHERE(sr.status IS NULL OR sr.status != 'void') ${returnDateClause}
                             totalSale,
                             netSale,
                             discount,
+                            additionalCharges,
                             grossNewDuesAdded,
                             newDuesAdded,
                             salesCashPaid,
@@ -4770,7 +5152,7 @@ app.post('/api/whatsapp/send-reminder', authenticateToken, async (req, res) => {
 });
 
 app.post('/api/whatsapp/send-pdf', authenticateToken, async (req, res) => {
-    const { customer_id, phone, pdf_base64, file_name, message, custom_ledger, thumbnail_base64, start_date, end_date } = req.body;
+    const { customer_id, phone, pdf_base64, file_name, message, custom_ledger, thumbnail_base64, start_date, end_date, include_total_amount = true } = req.body;
     if (!customer_id && !phone) return res.status(400).json({ error: 'Customer ID or phone required' });
 
     try {
@@ -4779,7 +5161,12 @@ app.post('/api/whatsapp/send-pdf', authenticateToken, async (req, res) => {
         const pdfBuffer = pdf_base64 ? Buffer.from(pdf_base64, 'base64') : null;
         const thumbBuffer = thumbnail_base64 ? Buffer.from(thumbnail_base64, 'base64') : null;
         const fileName = file_name || 'Customer_Dues_Statement.pdf';
-        const dateRangeOptions = (start_date || end_date) ? { startDate: start_date || null, endDate: end_date || null } : null;
+        const includeTotal = include_total_amount !== false && include_total_amount !== 'false';
+        const dateRangeOptions = {
+            startDate: start_date || null,
+            endDate: end_date || null,
+            includeTotalAmount: includeTotal
+        };
         const result = await freshReminderService.sendCustomerDuesWithPdf(customer_id, pdfBuffer, fileName, message, phone, custom_ledger, thumbBuffer, dateRangeOptions);
         res.json(result);
     } catch (e) {

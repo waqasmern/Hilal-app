@@ -467,8 +467,10 @@ export default function ReportsPage() {
     const totalInvoicedSalesSum = filteredSales.reduce((acc, s) => acc + (Number(s.net_amount) || 0), 0);
     const totalSalesProfitSum = filteredSales.reduce((acc, s) => acc + (Number(s.profit) || 0), 0);
     const totalSalesDiscountSum = filteredSales.reduce((acc, s) => acc + ((Number(s.discount) || 0) + (Number(s.special_discount) || 0)), 0);
+    const totalSalesChargesSum = filteredSales.reduce((acc, s) => acc + (Number(s.additional_charges) || 0), 0);
     const totalSalesPaidSum = filteredSales.reduce((acc, s) => acc + (Number(s.amount_paid) || 0), 0);
     const totalSalesDueSum = filteredSales.reduce((acc, s) => acc + (Number(s.remaining_balance) || 0), 0);
+    const additionalCharges = Number(financialSummary?.additionalCharges ?? salesSummary?.totalAdditionalCharges ?? totalSalesChargesSum);
 
     // Profit KPI Aggregates & Formula (Client Formula: Total Profit - Pending Profit + Recovered Dues Profit - Returned Profit)
     const totalProfit = Number(financialSummary?.totalProfit ?? totalSalesProfitSum);
@@ -594,8 +596,8 @@ export default function ReportsPage() {
                 </div>
             </div>
 
-            {/* TOP 4 EXECUTIVE KPI SUMMARY CARDS (APP COLOR SCHEME) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            {/* TOP EXECUTIVE KPI SUMMARY CARDS — ROW 1 (3 CARDS) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
                 {/* KPI 1: Total Products Count */}
                 <div className="p-4 sm:p-5 rounded-2xl bg-white border border-gray-200 shadow-2xs space-y-1.5 hover:border-[#0B3B7B]/30 transition-all">
                     <div className="flex items-center justify-between">
@@ -643,14 +645,41 @@ export default function ReportsPage() {
                         </div>
                     </div>
                     <div className="text-2xl sm:text-3xl font-black text-gray-900 font-mono">
-                        Rs. {Math.round(totalSale).toLocaleString()}
+                        Rs. {Math.round(totalSale + additionalCharges).toLocaleString()}
                     </div>
                     <div className="text-[11px] text-gray-500 font-medium">
-                        Gross customer billings
+                        {additionalCharges > 0 ? (
+                            <span>
+                                Invoice: <strong className="text-gray-700 font-mono">Rs. {Math.round(totalSale).toLocaleString()}</strong> + Add Charges: <strong className="text-indigo-700 font-mono">Rs. {Math.round(additionalCharges).toLocaleString()}</strong>
+                            </span>
+                        ) : (
+                            'Gross customer billings'
+                        )}
+                    </div>
+                </div>
+            </div>
+
+            {/* TOP EXECUTIVE KPI SUMMARY CARDS — ROW 2 (ADD CHARGES & REALIZED GROSS REVENUE) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+                {/* KPI 4: Total Add Charges (Excluded from Profit) */}
+                <div className="p-4 sm:p-5 rounded-2xl bg-white border border-indigo-200 shadow-2xs space-y-1.5 hover:border-indigo-400 transition-all">
+                    <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-indigo-700 uppercase tracking-wider">
+                            Add Charges
+                        </span>
+                        <div className="p-2 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700">
+                            <IconReceipt className="w-4 h-4" />
+                        </div>
+                    </div>
+                    <div className="text-2xl sm:text-3xl font-black text-indigo-700 font-mono">
+                        Rs. {Math.round(additionalCharges).toLocaleString()}
+                    </div>
+                    <div className="text-[11px] text-gray-500 font-medium">
+                        Delivery / extra (excl. profit)
                     </div>
                 </div>
 
-                {/* KPI 4: Realized Gross Revenue */}
+                {/* KPI 5: Realized Gross Revenue */}
                 <div className="p-4 sm:p-5 rounded-2xl bg-slate-50 border border-gray-200 shadow-xs space-y-1.5">
                     <div className="flex items-center justify-between">
                         <span className="text-[11px] font-extrabold text-[#0B3B7B] uppercase tracking-wider">
@@ -721,7 +750,7 @@ export default function ReportsPage() {
                             {!showProfit ? '••••••' : `Rs. ${Math.round(totalProfit).toLocaleString()}`}
                         </div>
                         <div className="text-[11px] text-gray-500 font-medium flex items-center justify-between">
-                            <span>All completed sales margin</span>
+                            <span>Sales margin (excl. add charges)</span>
                             {totalSale > 0 && showProfit && (
                                 <span className="font-bold text-emerald-700">
                                     {((totalProfit / totalSale) * 100).toFixed(1)}% margin
@@ -1109,7 +1138,7 @@ export default function ReportsPage() {
                         </div>
 
                         {/* Quick Stats Chips */}
-                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-xs">
                             <div className="p-2.5 rounded-xl bg-gray-50 border border-gray-200">
                                 <span className="text-[10px] text-gray-500 font-bold uppercase block">Invoices</span>
                                 <span className="font-black text-gray-900 font-mono text-sm">{filteredSales.length} orders</span>
@@ -1128,6 +1157,12 @@ export default function ReportsPage() {
                                 <span className="text-[10px] text-rose-800 font-bold uppercase block">Total Discount</span>
                                 <span className="font-black text-rose-700 font-mono text-sm">
                                     {totalSalesDiscountSum > 0 ? `-Rs. ${Math.round(totalSalesDiscountSum).toLocaleString()}` : 'Rs. 0'}
+                                </span>
+                            </div>
+                            <div className="p-2.5 rounded-xl bg-indigo-50/60 border border-indigo-200">
+                                <span className="text-[10px] text-indigo-800 font-bold uppercase block">Add Charges</span>
+                                <span className="font-black text-indigo-700 font-mono text-sm">
+                                    {totalSalesChargesSum > 0 ? `+Rs. ${Math.round(totalSalesChargesSum).toLocaleString()}` : 'Rs. 0'}
                                 </span>
                             </div>
                             <div className="p-2.5 rounded-xl bg-emerald-50/60 border border-emerald-200">
@@ -1165,6 +1200,7 @@ export default function ReportsPage() {
                                             <th className="p-3 text-right">Bill Total</th>
                                             <th className="p-3 text-right">Profit</th>
                                             <th className="p-3 text-right">Discount</th>
+                                            <th className="p-3 text-right">Add Charges</th>
                                             <th className="p-3 text-right">Amount Paid</th>
                                             <th className="p-3 text-right">Remaining Due</th>
                                             <th className="p-3 text-center">Status</th>
@@ -1175,7 +1211,8 @@ export default function ReportsPage() {
                                         {filteredSales.map((sale) => {
                                             const netAmt = Number(sale.net_amount || 0);
                                             const discountAmt = (Number(sale.discount) || 0) + (Number(sale.special_discount) || 0);
-                                            const grossAmt = Number(sale.gross_amount || 0) || (netAmt + discountAmt);
+                                            const chargesAmt = Number(sale.additional_charges) || 0;
+                                            const grossAmt = Number(sale.gross_amount || 0) || (netAmt + discountAmt - chargesAmt);
                                             const initPaid = sale.initial_amount_paid !== undefined && sale.initial_amount_paid !== null ? Number(sale.initial_amount_paid) : Number(sale.amount_paid || 0);
                                             const settledStr = sale.settled_later_at || sale.settled_later_date || '';
                                             const settledYMD = settledStr ? String(settledStr).slice(0, 10) : '';
@@ -1272,6 +1309,17 @@ export default function ReportsPage() {
                                                         )}
                                                     </td>
 
+                                                    {/* Add Charges Column */}
+                                                    <td className="p-3 text-right font-mono">
+                                                        {chargesAmt > 0 ? (
+                                                            <span className="inline-block px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 font-bold text-[11px]">
+                                                                +Rs. {chargesAmt.toLocaleString()}
+                                                            </span>
+                                                        ) : (
+                                                            <span className="text-gray-300 font-sans text-xs">-</span>
+                                                        )}
+                                                    </td>
+
                                                     {/* Amount Paid */}
                                                     <td className="p-3 text-right font-bold text-emerald-700">
                                                         Rs. {paidAmt.toLocaleString()}
@@ -1337,6 +1385,9 @@ export default function ReportsPage() {
                                             </td>
                                             <td className="p-3 text-right text-rose-700 font-bold whitespace-nowrap">
                                                 {totalSalesDiscountSum > 0 ? `-Rs. ${Math.round(totalSalesDiscountSum).toLocaleString()}` : '-'}
+                                            </td>
+                                            <td className="p-3 text-right text-indigo-700 font-bold whitespace-nowrap">
+                                                {totalSalesChargesSum > 0 ? `+Rs. ${Math.round(totalSalesChargesSum).toLocaleString()}` : '-'}
                                             </td>
                                             <td className="p-3 text-right text-emerald-700 font-bold whitespace-nowrap">
                                                 Rs. {Math.round(totalSalesPaidSum).toLocaleString()}

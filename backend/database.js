@@ -33,7 +33,7 @@ function initializeDatabase() {
         // High-performance SQLite configuration for wholesale POS and concurrency
         db.run(`PRAGMA journal_mode = WAL`);
         db.run(`PRAGMA synchronous = NORMAL`);
-        db.run(`PRAGMA busy_timeout = 5000`);
+        db.run(`PRAGMA busy_timeout = 10000`);
         db.run(`PRAGMA cache_size = -64000`); // 64MB RAM page cache
         db.run(`PRAGMA temp_store = MEMORY`);
         db.run(`PRAGMA foreign_keys = ON`);
@@ -746,6 +746,23 @@ function seedInitialData() {
         END;
     `);
 
+    // High-performance indexes for 10,000+ item mini-mart / wholesale catalogs
+    const perfIndexes = [
+        `CREATE INDEX IF NOT EXISTS idx_products_name ON products(name)`,
+        `CREATE INDEX IF NOT EXISTS idx_products_cat_del ON products(category_id, is_deleted)`,
+        `CREATE INDEX IF NOT EXISTS idx_products_essential ON products(is_essential, is_deleted)`,
+        `CREATE INDEX IF NOT EXISTS idx_variants_prod_del ON product_variants(product_id, is_deleted)`,
+        `CREATE INDEX IF NOT EXISTS idx_variants_barcode ON product_variants(barcode)`,
+        `CREATE INDEX IF NOT EXISTS idx_variants_sku ON product_variants(sku)`,
+        `CREATE INDEX IF NOT EXISTS idx_variants_expiry ON product_variants(expiry_date)`,
+        `CREATE INDEX IF NOT EXISTS idx_packagings_variant ON product_packagings(variant_id)`,
+        `CREATE INDEX IF NOT EXISTS idx_packagings_barcode ON product_packagings(barcode)`,
+        `CREATE INDEX IF NOT EXISTS idx_sales_created_status ON sales(created_at, status)`,
+        `CREATE INDEX IF NOT EXISTS idx_sales_invoice_no ON sales(invoice_no)`,
+        `CREATE INDEX IF NOT EXISTS idx_sale_items_sale_id ON sale_items(sale_id)`
+    ];
+    perfIndexes.forEach((sql) => db.run(sql, () => { }));
+
     // Auto-migrate legacy invoices (INV-xxxxxx-xx) to clean sequential format (INV-01, INV-02) on client startup
     autoMigrateLegacyInvoices(db);
 }
@@ -913,84 +930,84 @@ function cleanAndCompactDatabase(options = {}, callback) {
                         }
                     }
 
-                            const proceedWithVacuum = (prunedCount) => {
-                                // Check available disk space before VACUUM
-                                let dbSize = 0;
-                                try { if (fs.existsSync(currentDbPath)) dbSize = fs.statSync(currentDbPath).size; } catch (e) { }
+                    const proceedWithVacuum = (prunedCount) => {
+                        // Check available disk space before VACUUM
+                        let dbSize = 0;
+                        try { if (fs.existsSync(currentDbPath)) dbSize = fs.statSync(currentDbPath).size; } catch (e) { }
 
-                                const executeVacuum = () => {
-                                    db.run("PRAGMA optimize", (optErr) => {
-                                        if (optErr) console.warn('[Database Maintenance] PRAGMA optimize note:', optErr.message);
+                        const executeVacuum = () => {
+                            db.run("PRAGMA optimize", (optErr) => {
+                                if (optErr) console.warn('[Database Maintenance] PRAGMA optimize note:', optErr.message);
 
-                                        db.run("VACUUM", (vacErr) => {
-                                            if (vacErr) {
-                                                console.error('[Database Maintenance] VACUUM error:', vacErr.message);
-                                                return releaseLockAndReturn(vacErr);
-                                            }
+                                db.run("VACUUM", (vacErr) => {
+                                    if (vacErr) {
+                                        console.error('[Database Maintenance] VACUUM error:', vacErr.message);
+                                        return releaseLockAndReturn(vacErr);
+                                    }
                                     console.log('[Database Maintenance] VACUUM completed successfully. Database defragmented.');
 
-                                                // Log audit record
-                                                const logUuid = generateUUID();
-                                                const auditDetails = `Pruned ${prunedCount} cloud-verified records (>3d). Safety backup: ${path.basename(safetyBackupPath)}. Defragmented via VACUUM.`;
-                                                db.run(
-                                                    `INSERT INTO audit_logs (uuid, user_id, username, action, entity_name, entity_id, details, created_at)
+                                    // Log audit record
+                                    const logUuid = generateUUID();
+                                    const auditDetails = `Pruned ${prunedCount} cloud-verified records (>3d). Safety backup: ${path.basename(safetyBackupPath)}. Defragmented via VACUUM.`;
+                                    db.run(
+                                        `INSERT INTO audit_logs (uuid, user_id, username, action, entity_name, entity_id, details, created_at)
                                          VALUES (?, 1, 'system', 'DATABASE_MAINTENANCE', 'system', 'compact', ?, datetime('now', 'localtime'))`,
-                                                    [logUuid, auditDetails],
-                                                    () => { }
-                                                );
+                                        [logUuid, auditDetails],
+                                        () => { }
+                                    );
 
-                                                // Post-vacuum integrity verification
-                                                db.get("PRAGMA integrity_check", (postErr, postRow) => {
-                                                    const postStatus = postRow ? (postRow.integrity_check || Object.values(postRow)[0]) : 'ok';
-                                                    if (postStatus !== 'ok') {
-                                                        console.error('[Database Maintenance] Post-vacuum integrity warning:', postStatus);
-                                                    }
-                                                    releaseLockAndReturn(null, {
-                                                        success: true,
-                                                        prunedCount,
-                                                        safetyBackup: path.basename(safetyBackupPath),
-                                                        integrity: postStatus
-                                                    });
-                                                });
-                                            });
-                                        });
-                                };
-
-                                if (typeof fs.statfs === 'function') {
-                                    fs.statfs(path.dirname(currentDbPath), (fsErr, stats) => {
-                                        if (!fsErr && stats) {
-                                            const freeBytes = (stats.bavail || stats.bfree || 0) * (stats.bsize || 4096);
-                                            const requiredBytes = Math.max(50 * 1024 * 1024, dbSize * 3);
-                                            if (freeBytes < requiredBytes) {
-                                                console.warn(`[Database Maintenance] Low disk space (${(freeBytes / 1024 / 1024).toFixed(1)} MB available). Skipping VACUUM.`);
-                                                return releaseLockAndReturn(null, { success: true, prunedCount, vacuumSkipped: true, reason: 'Low disk space' });
-                                            }
+                                    // Post-vacuum integrity verification
+                                    db.get("PRAGMA integrity_check", (postErr, postRow) => {
+                                        const postStatus = postRow ? (postRow.integrity_check || Object.values(postRow)[0]) : 'ok';
+                                        if (postStatus !== 'ok') {
+                                            console.error('[Database Maintenance] Post-vacuum integrity warning:', postStatus);
                                         }
-                                        executeVacuum();
+                                        releaseLockAndReturn(null, {
+                                            success: true,
+                                            prunedCount,
+                                            safetyBackup: path.basename(safetyBackupPath),
+                                            integrity: postStatus
+                                        });
                                     });
-                                } else {
-                                    executeVacuum();
-                                }
-                            };
+                                });
+                            });
+                        };
 
-                                        // Only delete explicitly cloud-verified UUIDs
-                                        if (verifiedUuidsToDelete.length > 0) {
-                                            const placeholders = verifiedUuidsToDelete.map(() => '?').join(',');
-                                            db.run(
-                                                `DELETE FROM sync_queue WHERE uuid IN (${placeholders})`,
-                                                verifiedUuidsToDelete,
-                                                function (delErr) {
-                                                    const deletedCount = this ? (this.changes || 0) : 0;
-                                                    console.log(`[Database Maintenance] Pruned ${deletedCount} cloud-verified SYNCED records.`);
-                                                    proceedWithVacuum(deletedCount);
-                                                }
+                        if (typeof fs.statfs === 'function') {
+                            fs.statfs(path.dirname(currentDbPath), (fsErr, stats) => {
+                                if (!fsErr && stats) {
+                                    const freeBytes = (stats.bavail || stats.bfree || 0) * (stats.bsize || 4096);
+                                    const requiredBytes = Math.max(50 * 1024 * 1024, dbSize * 3);
+                                    if (freeBytes < requiredBytes) {
+                                        console.warn(`[Database Maintenance] Low disk space (${(freeBytes / 1024 / 1024).toFixed(1)} MB available). Skipping VACUUM.`);
+                                        return releaseLockAndReturn(null, { success: true, prunedCount, vacuumSkipped: true, reason: 'Low disk space' });
+                                    }
+                                }
+                                executeVacuum();
+                            });
+                        } else {
+                            executeVacuum();
+                        }
+                    };
+
+                    // Only delete explicitly cloud-verified UUIDs
+                    if (verifiedUuidsToDelete.length > 0) {
+                        const placeholders = verifiedUuidsToDelete.map(() => '?').join(',');
+                        db.run(
+                            `DELETE FROM sync_queue WHERE uuid IN (${placeholders})`,
+                            verifiedUuidsToDelete,
+                            function (delErr) {
+                                const deletedCount = this ? (this.changes || 0) : 0;
+                                console.log(`[Database Maintenance] Pruned ${deletedCount} cloud-verified SYNCED records.`);
+                                proceedWithVacuum(deletedCount);
+                            }
                         );
-                } else {
+                    } else {
                         proceedWithVacuum(0);
-                }
+                    }
                 });
+            });
         });
-    });
     });
 }
 

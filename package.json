@@ -76,6 +76,10 @@
       "node_modules/**/*",
       "frontend/out/**/*"
     ],
+    "asarUnpack": [
+      "node_modules/sharp/**/*",
+      "node_modules/@img/**/*"
+    ],
     "extraResources": [
       {
         "from": "backend",
