@@ -126,6 +126,17 @@ function mapSaleToCartState(sale) {
         additional_charges: parseFloat(sale.additional_charges) || 0,
         amount_paid: parseFloat(sale.amount_paid !== undefined ? sale.amount_paid : (sale.paid_amount || 0)) || 0,
         originalAmountPaid: parseFloat(sale.amount_paid !== undefined ? sale.amount_paid : (sale.paid_amount || 0)) || 0,
+        originalLaterRecoveries: Math.max(
+            0,
+            (parseFloat(sale.amount_paid !== undefined ? sale.amount_paid : (sale.paid_amount || 0)) || 0) -
+            (sale.initial_amount_paid !== null && sale.initial_amount_paid !== undefined
+                ? (parseFloat(sale.initial_amount_paid) || 0)
+                : (parseFloat(sale.amount_paid !== undefined ? sale.amount_paid : (sale.paid_amount || 0)) || 0))
+        ),
+        originalRemainingBalance: sale.remaining_balance !== undefined && sale.remaining_balance !== null
+            ? (parseFloat(sale.remaining_balance) || 0)
+            : Math.max(0, (parseFloat(sale.net_amount) || 0) - (parseFloat(sale.amount_paid !== undefined ? sale.amount_paid : (sale.paid_amount || 0)) || 0)),
+        originalCustomerId: sale.customer_id || null,
         payment_method: sale.payment_method || 'cash',
         remarks: sale.remarks || ''
     };
@@ -141,6 +152,9 @@ const defaultCartState = {
     additional_charges: 0,
     amount_paid: 0,
     originalAmountPaid: 0,
+    originalLaterRecoveries: 0,
+    originalRemainingBalance: 0,
+    originalCustomerId: null,
     payment_method: 'cash',
     remarks: ''
 };

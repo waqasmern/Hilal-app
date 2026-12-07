@@ -2,6 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const bodyParser = require('body-parser');
 const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -15,13 +16,54 @@ const emailService = require('./services/emailService');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
-const JWT_SECRET = process.env.JWT_SECRET || 'hilal_wholesaler_secret_key_2026';
 
 const multer = require('multer');
 
-// Configure Images Directory on File System (keeps database small & fast)
+// Configure AppData Directory on File System (keeps database small & fast, stores persistent secrets)
 const userDataPath = process.env.APPDATA || (process.platform === 'darwin' ? process.env.HOME + '/Library/Preferences' : process.env.HOME + '/.local/share');
-const baseImagesDir = path.join(userDataPath, 'HilalWholesalerShop', 'images');
+const appSecretDir = path.join(userDataPath, 'HilalWholesalerShop');
+if (!fs.existsSync(appSecretDir)) {
+    fs.mkdirSync(appSecretDir, { recursive: true });
+}
+
+// Strong JWT Secret: prefer process.env.JWT_SECRET, else auto-generate and persist a 64-byte random secret per installation
+function resolveJwtSecret() {
+    if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length >= 32) {
+        return process.env.JWT_SECRET.trim();
+    }
+    const secretFile = path.join(appSecretDir, '.jwt_secret');
+    try {
+        if (fs.existsSync(secretFile)) {
+            const existing = fs.readFileSync(secretFile, 'utf8').trim();
+            if (existing.length >= 32) return existing;
+        }
+        const generated = crypto.randomBytes(64).toString('hex');
+        fs.writeFileSync(secretFile, generated, { mode: 0o600 });
+        return generated;
+    } catch (e) {
+        return crypto.randomBytes(64).toString('hex');
+    }
+}
+const JWT_SECRET = resolveJwtSecret();
+
+function isValidImageMagicBytes(filePath) {
+    try {
+        const fd = fs.openSync(filePath, 'r');
+        const buf = Buffer.alloc(12);
+        const bytesRead = fs.readSync(fd, buf, 0, 12, 0);
+        fs.closeSync(fd);
+        if (bytesRead < 4) return false;
+        const isJpeg = buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF;
+        const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47;
+        const isGif = buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38;
+        const isWebp = bytesRead >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP';
+        return isJpeg || isPng || isGif || isWebp;
+    } catch {
+        return false;
+    }
+}
+
+const baseImagesDir = path.join(appSecretDir, 'images');
 
 const productImagesDir = path.join(baseImagesDir, 'products');
 if (!fs.existsSync(productImagesDir)) {
@@ -68,8 +110,8 @@ app.use(cors());
 app.use(bodyParser.json({ limit: '50mb' }));
 app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));
 
-// Upload API Endpoint
-app.post('/api/upload', (req, res) => {
+// Upload API Endpoint (Admin authenticated + binary magic-byte image verification)
+app.post('/api/upload', authenticateToken, requireAdmin, (req, res) => {
     uploadProductImage.single('image')(req, res, (err) => {
         if (err) {
             console.error('Image upload error:', err.message);
@@ -77,6 +119,10 @@ app.post('/api/upload', (req, res) => {
         }
         if (!req.file) {
             return res.status(400).json({ error: 'No image file uploaded' });
+        }
+        if (!isValidImageMagicBytes(req.file.path)) {
+            try { fs.unlinkSync(req.file.path); } catch (_) { }
+            return res.status(400).json({ error: 'Invalid image file content. Only real JPEG, PNG, GIF, or WebP images are allowed.' });
         }
         const imageUrl = `/images/products/${req.file.filename}`;
         // If AppData and local directory are different, also mirror to local for dev convenience
@@ -129,19 +175,54 @@ function getLocalNow() {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+/**
+ * Authoritative server-side lookup of packaging conversion_factor from product_packagings.
+ * Never trusts client-supplied item.conversion_factor.
+ */
+function resolveServerConversionFactors(items = []) {
+    return new Promise((resolve, reject) => {
+        const variantIds = Array.from(new Set(
+            (items || []).map(it => parseInt(it.variant_id, 10)).filter(n => !isNaN(n) && n > 0)
+        ));
+        if (variantIds.length === 0) return resolve(new Map());
+        const placeholders = variantIds.map(() => '?').join(',');
+        db.all(
+            `SELECT variant_id, packaging_type_id, conversion_factor
+             FROM product_packagings
+             WHERE variant_id IN (${placeholders})`,
+            variantIds,
+            (err, rows) => {
+                if (err) return reject(err);
+                const factorMap = new Map();
+                (rows || []).forEach(r => {
+                    const key = `${r.variant_id}:${r.packaging_type_id}`;
+                    const f = parseFloat(r.conversion_factor);
+                    factorMap.set(key, (!isNaN(f) && f > 0) ? f : 1);
+                });
+                resolve(factorMap);
+            }
+        );
+    });
+}
+
+function getAuthoritativeFactor(factorMap, variantId, packagingTypeId) {
+    if (!factorMap) return 1;
+    const key = `${parseInt(variantId, 10)}:${parseInt(packagingTypeId, 10)}`;
+    const found = factorMap.get(key);
+    return (found !== undefined && found > 0) ? found : 1;
+}
+
 // ─── JWT Authentication Middleware ─────────────────────────────────────────
 function authenticateToken(req, res, next) {
     const authHeader = req.headers['authorization'];
     const token = authHeader && authHeader.split(' ')[1];
 
-    if (!token) {
-        // Fallback for direct local calls if token omitted
-        req.user = { id: 1, username: 'admin', role: 'admin' };
-        return next();
+    if (!token || token === 'null' || token === 'undefined') {
+        return res.status(401).json({ error: 'Authentication required. Please log in.' });
     }
 
     jwt.verify(token, JWT_SECRET, (err, user) => {
-        if (err) return res.status(403).json({ error: 'Invalid or expired token' });
+        if (err) return res.status(401).json({ error: 'Invalid or expired token. Please log in again.' });
         req.user = user;
         next();
     });
@@ -177,12 +258,30 @@ app.post('/api/auth/login', (req, res) => {
 
     db.get("SELECT * FROM users WHERE username = ? AND is_deleted = 0", [username], (err, user) => {
         if (err) return res.status(500).json({ error: err.message });
-        if (!user || user.password !== password) {
+        if (!user) {
+            return res.status(401).json({ error: 'Invalid username or password' });
+        }
+
+        const storedPwd = String(user.password || '');
+        const isBcryptHash = /^\$2[aby]\$\d{2}\$/.test(storedPwd);
+        let passwordValid = false;
+        if (isBcryptHash) {
+            passwordValid = bcrypt.compareSync(String(password), storedPwd);
+        } else {
+            passwordValid = storedPwd === String(password);
+            // Automatically migrate legacy plain-text password to bcrypt hash on successful login
+            if (passwordValid) {
+                const hashed = bcrypt.hashSync(String(password), 10);
+                db.run("UPDATE users SET password = ? WHERE id = ?", [hashed, user.id], () => { });
+            }
+        }
+
+        if (!passwordValid) {
             return res.status(401).json({ error: 'Invalid username or password' });
         }
 
         const payload = { id: user.id, uuid: user.uuid, username: user.username, role: user.role, full_name: user.full_name };
-        const token = jwt.sign(payload, JWT_SECRET, { expiresIn: '7d' });
+        const token = jwt.sign(payload, JWT_SECRET, { expiresIn: '60d' });
 
         logAudit(user.id, user.username, 'USER_LOGIN', 'users', user.id, 'User logged in successfully');
         res.json({ token, user: payload });
@@ -1771,15 +1870,28 @@ app.post('/api/sales', authenticateToken, (req, res) => {
                     const variantIds = items.map(it => it.variant_id).filter(Boolean);
                     if (variantIds.length > 0) {
                         const placeholders = variantIds.map(() => '?').join(',');
-                        return db.all(`SELECT id, current_stock FROM product_variants WHERE id IN (${placeholders})`, variantIds, (stkErr, stockRows) => {
+                        return db.all(`SELECT id, current_stock FROM product_variants WHERE id IN (${placeholders})`, variantIds, async (stkErr, stockRows) => {
                             if (stkErr) return res.status(500).json({ error: stkErr.message });
+                            let checkFactorMap;
+                            try {
+                                checkFactorMap = await resolveServerConversionFactors(items);
+                            } catch (fErr) {
+                                return res.status(500).json({ error: fErr.message });
+                            }
                             const stockMap = new Map();
                             (stockRows || []).forEach(r => stockMap.set(r.id, parseFloat(r.current_stock) || 0));
 
+                            // Aggregate required base qty per variant across all cart lines (handles duplicate variant lines)
+                            const requiredByVariant = new Map();
+                            for (const it of items) {
+                                const factor = getAuthoritativeFactor(checkFactorMap, it.variant_id, it.packaging_type_id);
+                                const reqQty = (parseFloat(it.quantity) || 0) * factor;
+                                requiredByVariant.set(it.variant_id, (requiredByVariant.get(it.variant_id) || 0) + reqQty);
+                            }
+
                             for (const it of items) {
                                 const available = stockMap.has(it.variant_id) ? stockMap.get(it.variant_id) : 0;
-                                const factor = parseFloat(it.conversion_factor) || 1;
-                                const required = (parseFloat(it.quantity) || 0) * factor;
+                                const required = requiredByVariant.get(it.variant_id) || 0;
 
                                 if (available <= 0) {
                                     return res.status(400).json({
@@ -1795,18 +1907,19 @@ app.post('/api/sales', authenticateToken, (req, res) => {
                                 }
                             }
 
-                            proceedToCustomerCreditCheck();
+                            proceedToCustomerCreditCheck(false, checkFactorMap);
                         });
                     }
                 }
 
-                proceedToCustomerCreditCheck();
+                proceedToCustomerCreditCheck(true, null);
             });
 
-            function proceedToCustomerCreditCheck() {
+            function proceedToCustomerCreditCheck(allowZeroStock = true, preloadedFactorMap = null) {
                 // If Customer is credit selling, check credit limit!
                 if (effectiveCustomerId && remainingBalance > 0) {
                     db.get("SELECT credit_limit, balance FROM customers WHERE id = ?", [effectiveCustomerId], (err, customer) => {
+                        if (err) return res.status(500).json({ error: err.message });
                         if (customer && customer.credit_limit > 0) {
                             const availableCredit = customer.credit_limit - customer.balance;
                             if (remainingBalance > availableCredit && req.user.role !== 'admin' && !req.body.admin_override) {
@@ -1818,160 +1931,196 @@ app.post('/api/sales', authenticateToken, (req, res) => {
                                 });
                             }
                         }
-                        executeSaleProcess();
+                        executeSaleProcess(allowZeroStock, preloadedFactorMap);
                     });
                 } else {
-                    executeSaleProcess();
+                    executeSaleProcess(allowZeroStock, preloadedFactorMap);
                 }
             }
 
-            function executeSaleProcess() {
-                getNextInvoiceNumber(db, (invErr, generatedInvoiceNo) => {
+            async function executeSaleProcess(allowZeroStock = true, preloadedFactorMap = null) {
+                const txRun = (sql, params = []) => new Promise((resolve, reject) => {
+                    db.run(sql, params, function (err) {
+                        if (err) reject(err);
+                        else resolve({ lastID: this.lastID, changes: this.changes });
+                    });
+                });
+
+                let factorMap = preloadedFactorMap;
+                try {
+                    if (!factorMap) {
+                        factorMap = await resolveServerConversionFactors(items);
+                    }
+                } catch (fErr) {
+                    return res.status(500).json({ error: fErr.message });
+                }
+
+                getNextInvoiceNumber(db, async (invErr, generatedInvoiceNo) => {
+                    if (invErr) return res.status(500).json({ error: invErr.message });
+
                     const invoiceNo = (req.body.invoice_no && String(req.body.invoice_no).trim().length > 0)
                         ? String(req.body.invoice_no).trim()
                         : (generatedInvoiceNo || 'INV-01');
 
-                    db.run("BEGIN TRANSACTION");
-
                     const saleUUID = generateUUID();
                     const finalRemarks = remarks || (party_type === 'walkin' && walkin_name ? `Walk-in: ${walkin_name} ${walkin_phone ? '(' + walkin_phone + ')' : ''}` : '');
-
                     const saleNow = getLocalNow();
                     const saleDate = getLocalDate();
 
-                    db.run(
-                        `INSERT INTO sales (
-                            uuid, invoice_no, customer_id, supplier_id, user_id, device_id, gross_amount, discount, 
-                            special_discount, additional_charges, net_amount, amount_paid, initial_amount_paid, remaining_balance, 
-                            status, payment_status, payment_method, remarks, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?)`,
-                        [
-                            saleUUID, invoiceNo, effectiveCustomerId || null, supplier_id || null, req.user.id, device_id || 'DEVICE-CASHIER-01',
-                            gross_amount || 0, discount || 0, special_discount || 0, additional_charges || 0,
-                            net_amount, effectiveAmountPaid, effectiveAmountPaid, remainingBalance, paymentStatus, payment_method || 'cash', finalRemarks,
-                            saleNow
-                        ],
-                        function (err) {
-                            if (err) {
-                                db.run("ROLLBACK");
-                                return res.status(500).json({ error: err.message });
-                            }
-                            const saleId = this.lastID;
+                    let txStarted = false;
+                    try {
+                        await txRun("BEGIN TRANSACTION");
+                        txStarted = true;
 
-                            const itemStmt = db.prepare(`
-                            INSERT INTO sale_items (uuid, sale_id, variant_id, packaging_type_id, unit_name, quantity, price, discount, total, created_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        `);
+                        const saleRes = await txRun(
+                            `INSERT INTO sales (
+                                uuid, invoice_no, customer_id, supplier_id, user_id, device_id, gross_amount, discount, 
+                                special_discount, additional_charges, net_amount, amount_paid, initial_amount_paid, remaining_balance, 
+                                status, payment_status, payment_method, remarks, created_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?)`,
+                            [
+                                saleUUID, invoiceNo, effectiveCustomerId || null, supplier_id || null, req.user.id, device_id || 'DEVICE-CASHIER-01',
+                                gross_amount || 0, discount || 0, special_discount || 0, additional_charges || 0,
+                                net_amount, effectiveAmountPaid, effectiveAmountPaid, remainingBalance, paymentStatus, payment_method || 'cash', finalRemarks,
+                                saleNow
+                            ]
+                        );
+                        const saleId = saleRes.lastID;
 
-                            const movementStmt = db.prepare(`
-                            INSERT INTO stock_movements (uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, reference_id, reference_type, user_id, device_id, created_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        `);
+                        for (const item of items) {
+                            const itemUUID = generateUUID();
+                            const qty = parseFloat(item.quantity) || 0;
+                            const factor = getAuthoritativeFactor(factorMap, item.variant_id, item.packaging_type_id);
+                            const equivalentQty = qty * factor;
 
-                            items.forEach(item => {
-                                const itemUUID = generateUUID();
-                                itemStmt.run(itemUUID, saleId, item.variant_id, item.packaging_type_id, item.unit_name || '', item.quantity, item.price, item.discount || 0, item.total, saleNow);
+                            await txRun(
+                                `INSERT INTO sale_items (uuid, sale_id, variant_id, packaging_type_id, unit_name, quantity, price, discount, total, created_at)
+                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                [itemUUID, saleId, item.variant_id, item.packaging_type_id, item.unit_name || '', qty, item.price, item.discount || 0, item.total, saleNow]
+                            );
 
-                                // Deduct stock
-                                const factor = item.conversion_factor || 1;
-                                const equivalentQty = item.quantity * factor;
+                            // Atomic stock deduction: enforce sufficient stock when zero-stock sales are blocked, otherwise clamp at 0
+                            const varStockSql = allowZeroStock
+                                ? `UPDATE product_variants SET current_stock = MAX(0, COALESCE(current_stock, 0) - ?) WHERE id = ? AND is_deleted = 0`
+                                : `UPDATE product_variants SET current_stock = COALESCE(current_stock, 0) - ? WHERE id = ? AND is_deleted = 0 AND COALESCE(current_stock, 0) >= ?`;
+                            const varStockParams = allowZeroStock
+                                ? [equivalentQty, item.variant_id]
+                                : [equivalentQty, item.variant_id, equivalentQty];
 
-                                db.run(`UPDATE product_variants SET current_stock = current_stock - ? WHERE id = ?`, [equivalentQty, item.variant_id]);
-                                db.run(`UPDATE inventory_stock SET quantity = quantity - ? WHERE variant_id = ?`, [equivalentQty, item.variant_id]);
-
-                                movementStmt.run(generateUUID(), item.variant_id, item.packaging_type_id, 'SALE', item.quantity, equivalentQty, -equivalentQty, invoiceNo, 'SALE', req.user.id, device_id || 'DEVICE-CASHIER-01', saleNow);
-                            });
-
-                            itemStmt.finalize();
-                            movementStmt.finalize();
-
-                            // Customer Ledger Entries
-                            if (effectiveCustomerId) {
-                                const chargeUUID = generateUUID();
-                                db.run(
-                                    `INSERT INTO customer_ledger (uuid, customer_id, sale_id, amount, type, description, payment_method, payment_date, created_at)
-                                 VALUES (?, ?, ?, ?, 'charge', ?, ?, ?, ?)`,
-                                    [chargeUUID, effectiveCustomerId, saleId, net_amount, `Wholesale Invoice ${invoiceNo}`, payment_method || 'cash', saleDate, saleNow]
-                                );
-
-                                if (effectiveAmountPaid > 0) {
-                                    const paymentUUID = generateUUID();
-                                    db.run(
-                                        `INSERT INTO customer_ledger (uuid, customer_id, sale_id, amount, type, description, payment_method, payment_date, created_at)
-                                     VALUES (?, ?, ?, ?, 'payment', ?, ?, ?, ?)`,
-                                        [paymentUUID, effectiveCustomerId, saleId, effectiveAmountPaid, `Payment for Invoice ${invoiceNo}`, payment_method || 'cash', saleDate, saleNow]
-                                    );
-
-                                    db.run(
-                                        `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
-                                     VALUES (?, 'customer', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                                        [generateUUID(), effectiveCustomerId, effectiveAmountPaid, payment_method || 'cash', invoiceNo, req.user.id, device_id || 'DEVICE-CASHIER-01', `Payment for Invoice ${invoiceNo}`, saleDate, saleNow]
-                                    );
-                                }
-
-                                db.run(`UPDATE customers SET balance = balance + ? WHERE id = ?`, [remainingBalance, effectiveCustomerId]);
-                            } else if (supplier_id) {
-                                // Supplier contra sale / debit entry
-                                const chargeUUID = generateUUID();
-                                db.run(
-                                    `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, amount, type, description, payment_date, created_at)
-                                 VALUES (?, ?, NULL, ?, 'sale_deduction', ?, ?, ?)`,
-                                    [chargeUUID, supplier_id, net_amount, `Sale Invoice ${invoiceNo}`, saleDate, saleNow]
-                                );
-
-                                if (effectiveAmountPaid > 0) {
-                                    db.run(
-                                        `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
-                                     VALUES (?, 'supplier', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                                        [generateUUID(), supplier_id, effectiveAmountPaid, payment_method || 'cash', invoiceNo, req.user.id, device_id || 'DEVICE-CASHIER-01', `Payment for Sale Invoice ${invoiceNo}`, saleDate, saleNow]
-                                    );
-                                }
-
-                                // Reduces our liability to the supplier
-                                db.run(`UPDATE suppliers SET balance = balance - ? WHERE id = ?`, [remainingBalance, supplier_id]);
-                            } else {
-                                // Walk-in Customer Cash Sale
-                                if (effectiveAmountPaid > 0) {
-                                    db.run(
-                                        `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
-                                     VALUES (?, 'customer', 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                                        [generateUUID(), effectiveAmountPaid, payment_method || 'cash', invoiceNo, req.user.id, device_id || 'DEVICE-CASHIER-01', finalRemarks || `Walk-in Cash Payment for Invoice ${invoiceNo}`, saleDate, saleNow]
-                                    );
-                                }
+                            const stockUpRes = await txRun(varStockSql, varStockParams);
+                            if (stockUpRes.changes === 0) {
+                                const err = new Error(allowZeroStock
+                                    ? `Product variant #${item.variant_id} not found during stock deduction.`
+                                    : `Insufficient stock for "${item.product_name || 'Item'}" (requested ${equivalentQty} base units).`);
+                                err.statusCode = 400;
+                                err.errorCode = allowZeroStock ? 'VARIANT_NOT_FOUND' : 'INSUFFICIENT_STOCK';
+                                throw err;
                             }
 
-                            // Cash Register update if Cash payment
-                            if ((payment_method || 'cash') === 'cash' && effectiveAmountPaid > 0) {
-                                db.run(
-                                    `UPDATE cash_registers SET cash_sales = cash_sales + ? WHERE user_id = ? AND status = 'open'`,
-                                    [effectiveAmountPaid, req.user.id]
-                                );
-                            }
+                            await txRun(
+                                `UPDATE inventory_stock SET quantity = MAX(0, COALESCE(quantity, 0) - ?) WHERE variant_id = ?`,
+                                [equivalentQty, item.variant_id]
+                            );
 
-                            db.run("COMMIT", (err) => {
-                                if (err) return res.status(500).json({ error: err.message });
-                                logAudit(req.user.id, req.user.username, 'CREATE_SALE', 'sales', saleId, `Created Invoice ${invoiceNo} Total: ${net_amount}`);
-                                syncEngine.enqueueSync('SALE', 'sales', saleId, {
-                                    ...req.body,
-                                    id: saleId,
-                                    uuid: saleUUID,
-                                    invoice_no: invoiceNo,
-                                    customer_id: effectiveCustomerId,
-                                    gross_amount: typeof gross_amount !== 'undefined' ? gross_amount : net_amount,
-                                    discount: discount || 0,
-                                    special_discount: special_discount || 0,
-                                    additional_charges: additional_charges || 0,
-                                    net_amount,
-                                    amount_paid,
-                                    remaining_balance: remainingBalance,
-                                    payment_method: payment_method || 'cash',
-                                    status: 'completed',
-                                    created_at: getLocalNow()
-                                });
-                                res.json({ success: true, saleId, invoiceNo, net_amount, remainingBalance, customer_id: effectiveCustomerId });
-                            });
+                            await txRun(
+                                `INSERT INTO stock_movements (uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, reference_id, reference_type, user_id, device_id, created_at)
+                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                [generateUUID(), item.variant_id, item.packaging_type_id, 'SALE', qty, equivalentQty, -equivalentQty, invoiceNo, 'SALE', req.user.id, device_id || 'DEVICE-CASHIER-01', saleNow]
+                            );
                         }
-                    );
+
+                        // Customer / Supplier / Walk-in Ledger & Payment Entries (every write checked!)
+                        if (effectiveCustomerId) {
+                            await txRun(
+                                `INSERT INTO customer_ledger (uuid, customer_id, sale_id, amount, type, description, payment_method, payment_date, created_at)
+                                 VALUES (?, ?, ?, ?, 'charge', ?, ?, ?, ?)`,
+                                [generateUUID(), effectiveCustomerId, saleId, net_amount, `Wholesale Invoice ${invoiceNo}`, payment_method || 'cash', saleDate, saleNow]
+                            );
+
+                            if (effectiveAmountPaid > 0) {
+                                const payRes = await txRun(
+                                    `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
+                                     VALUES (?, 'customer', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                    [generateUUID(), effectiveCustomerId, effectiveAmountPaid, payment_method || 'cash', invoiceNo, req.user.id, device_id || 'DEVICE-CASHIER-01', `Payment for Invoice ${invoiceNo}`, saleDate, saleNow]
+                                );
+
+                                await txRun(
+                                    `INSERT INTO customer_ledger (uuid, customer_id, sale_id, payment_id, amount, type, description, payment_method, payment_date, created_at)
+                                     VALUES (?, ?, ?, ?, ?, 'payment', ?, ?, ?, ?)`,
+                                    [generateUUID(), effectiveCustomerId, saleId, payRes.lastID, effectiveAmountPaid, `Payment for Invoice ${invoiceNo}`, payment_method || 'cash', saleDate, saleNow]
+                                );
+                            }
+
+                            const custUpRes = await txRun(`UPDATE customers SET balance = balance + ? WHERE id = ?`, [remainingBalance, effectiveCustomerId]);
+                            if (custUpRes.changes === 0) {
+                                throw new Error(`Customer #${effectiveCustomerId} not found while updating balance.`);
+                            }
+                        } else if (supplier_id) {
+                            await txRun(
+                                `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, amount, type, description, payment_date, created_at)
+                                 VALUES (?, ?, NULL, ?, 'sale_deduction', ?, ?, ?)`,
+                                [generateUUID(), supplier_id, net_amount, `Sale Invoice ${invoiceNo}`, saleDate, saleNow]
+                            );
+
+                            if (effectiveAmountPaid > 0) {
+                                await txRun(
+                                    `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
+                                     VALUES (?, 'supplier', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                    [generateUUID(), supplier_id, effectiveAmountPaid, payment_method || 'cash', invoiceNo, req.user.id, device_id || 'DEVICE-CASHIER-01', `Payment for Sale Invoice ${invoiceNo}`, saleDate, saleNow]
+                                );
+                            }
+
+                            await txRun(`UPDATE suppliers SET balance = balance - ? WHERE id = ?`, [remainingBalance, supplier_id]);
+                        } else {
+                            if (effectiveAmountPaid > 0) {
+                                await txRun(
+                                    `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
+                                     VALUES (?, 'customer', 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                    [generateUUID(), effectiveAmountPaid, payment_method || 'cash', invoiceNo, req.user.id, device_id || 'DEVICE-CASHIER-01', finalRemarks || `Walk-in Cash Payment for Invoice ${invoiceNo}`, saleDate, saleNow]
+                                );
+                            }
+                        }
+
+                        if ((payment_method || 'cash') === 'cash' && effectiveAmountPaid > 0) {
+                            await txRun(
+                                `UPDATE cash_registers SET cash_sales = cash_sales + ? WHERE user_id = ? AND status = 'open'`,
+                                [effectiveAmountPaid, req.user.id]
+                            );
+                        }
+
+                        await txRun("COMMIT");
+                        txStarted = false;
+
+                        invalidateProductsCache();
+                        logAudit(req.user.id, req.user.username, 'CREATE_SALE', 'sales', saleId, `Created Invoice ${invoiceNo} Total: ${net_amount}`);
+                        syncEngine.enqueueSync('SALE', 'sales', saleId, {
+                            ...req.body,
+                            id: saleId,
+                            uuid: saleUUID,
+                            invoice_no: invoiceNo,
+                            customer_id: effectiveCustomerId,
+                            gross_amount: typeof gross_amount !== 'undefined' ? gross_amount : net_amount,
+                            discount: discount || 0,
+                            special_discount: special_discount || 0,
+                            additional_charges: additional_charges || 0,
+                            net_amount,
+                            amount_paid,
+                            remaining_balance: remainingBalance,
+                            payment_method: payment_method || 'cash',
+                            status: 'completed',
+                            created_at: getLocalNow()
+                        });
+                        res.json({ success: true, saleId, invoiceNo, net_amount, remainingBalance, customer_id: effectiveCustomerId });
+                    } catch (txErr) {
+                        if (txStarted) {
+                            await txRun("ROLLBACK").catch(() => { });
+                        }
+                        const status = txErr.statusCode || 500;
+                        return res.status(status).json({
+                            error: txErr.errorCode || txErr.message || 'Sale transaction failed and was rolled back',
+                            message: txErr.message
+                        });
+                    }
                 });
             }
         });
@@ -2327,9 +2476,10 @@ app.get('/api/sales', (req, res) => {
                                   AND (p.notes IS NULL OR (p.notes NOT LIKE '%Refund%' AND p.notes NOT LIKE '%return%'))
                                   AND (
                                       p.reference_no = s.invoice_no
-                                      OR (s.customer_id IS NOT NULL AND p.party_id = s.customer_id AND (p.reference_no IS NULL OR p.reference_no = '') AND p.created_at > s.created_at)
+                                      OR (p.reference_no IS NOT NULL AND p.reference_no LIKE '%' || s.invoice_no || '%')
+                                      OR (s.customer_id IS NOT NULL AND p.party_id = s.customer_id AND p.created_at >= s.created_at)
                                   )
-                                  AND p.created_at > s.created_at
+                                  AND p.created_at >= s.created_at
                             ) as settled_later_at,
                             COALESCE((
                                 SELECT ROUND(SUM(si.quantity * COALESCE(pp.purchase_price, (SELECT pp2.purchase_price FROM product_packagings pp2 WHERE pp2.variant_id = si.variant_id AND pp2.is_default = 1 LIMIT 1), 0)), 2)
@@ -2544,12 +2694,7 @@ app.get('/api/sales/:id', (req, res) => {
     });
 });
 
-app.put('/api/sales/:id', authenticateToken, (req, res, next) => {
-    if (req.user && req.user.role === 'admin') return next();
-    if (req.body && (req.body.admin_override || req.body.admin_pin === 'admin123' || req.body.admin_pin === 'admin')) return next();
-    if (!req.headers['authorization']) return next();
-    return res.status(403).json({ error: 'Access denied: Admin authorization required to edit sales' });
-}, (req, res) => {
+app.put('/api/sales/:id', authenticateToken, requireAdmin, (req, res) => {
     const { id } = req.params;
     const {
         customer_id,
@@ -2587,8 +2732,15 @@ app.put('/api/sales/:id', authenticateToken, (req, res, next) => {
                 if (discount === undefined) newDiscount = itemDiscounts;
             }
 
+            const oldInitPaid = oldSale.initial_amount_paid !== null && oldSale.initial_amount_paid !== undefined
+                ? parseFloat(oldSale.initial_amount_paid)
+                : parseFloat(oldSale.amount_paid || 0);
+            const laterRecoveries = Math.max(0, parseFloat(oldSale.amount_paid || 0) - oldInitPaid);
+
             const newNet = Math.max(0, newGross - newDiscount - newSpecialDisc + newCharges);
-            const newPaid = amount_paid !== undefined ? parseFloat(amount_paid) : oldSale.amount_paid;
+            const requestedPaid = amount_paid !== undefined ? Math.max(0, parseFloat(amount_paid) || 0) : (parseFloat(oldSale.amount_paid) || 0);
+            // Never drop amount_paid below already-recorded FIFO/Wasooli recovery vouchers (unless newNet itself is smaller)
+            const newPaid = Math.min(newNet, Math.max(laterRecoveries, requestedPaid));
             const newRemaining = Math.max(0, newNet - newPaid);
             const newPaymentStatus = newPaid >= newNet ? 'paid' : (newPaid > 0 ? 'partial' : 'unpaid');
             let newRemarks = remarks !== undefined ? remarks : oldSale.remarks;
@@ -2615,10 +2767,6 @@ app.put('/api/sales/:id', authenticateToken, (req, res, next) => {
 
             const finishSaleUpdate = () => {
                 // Keep initial_amount_paid and the checkout payment row in sync when an invoice is edited
-                const oldInitPaid = oldSale.initial_amount_paid !== null && oldSale.initial_amount_paid !== undefined
-                    ? parseFloat(oldSale.initial_amount_paid)
-                    : parseFloat(oldSale.amount_paid || 0);
-                const laterRecoveries = Math.max(0, parseFloat(oldSale.amount_paid || 0) - oldInitPaid);
                 const newInitialPaid = Math.max(0, newPaid - laterRecoveries);
 
                 db.run(`
@@ -2634,9 +2782,12 @@ customer_id = ?,
                         return res.status(500).json({ error: upErr.message });
                     }
 
-                    // Sync checkout payment record in payments table
+                    // Sync ONLY the initial checkout payment record in payments table (never touch or delete later FIFO/Wasooli recovery payments)
                     db.get(
-                        "SELECT id FROM payments WHERE reference_no = ? ORDER BY id ASC LIMIT 1",
+                        `SELECT id FROM payments
+                         WHERE reference_no = ?
+                           AND (notes IS NULL OR (notes NOT LIKE '%FIFO%' AND notes NOT LIKE '%Wasooli%' AND notes NOT LIKE '%recovery%' AND notes NOT LIKE '%Refund%' AND notes NOT LIKE '%return%'))
+                         ORDER BY id ASC LIMIT 1`,
                         [oldSale.invoice_no],
                         (pErr, pRow) => {
                             if (!pErr && pRow) {
@@ -2659,24 +2810,92 @@ VALUES(?, 'customer', ?, ?, ?, ?, ?, DATE(?), ?)`,
                     );
 
                     if (oldSale.customer_id && targetCustomerId && oldSale.customer_id === targetCustomerId) {
-                        const balanceDelta = newRemaining - oldSale.remaining_balance;
+                        const balanceDelta = newRemaining - (parseFloat(oldSale.remaining_balance) || 0);
                         if (balanceDelta !== 0) {
                             db.run("UPDATE customers SET balance = balance + ? WHERE id = ?", [balanceDelta, targetCustomerId]);
-                            db.run(`
-                                INSERT INTO customer_ledger(uuid, customer_id, sale_id, amount, type, description, payment_method)
-VALUES(?, ?, ?, ?, 'adjustment', ?, ?)
-                            `, [generateUUID(), targetCustomerId, actualSaleId, Math.abs(balanceDelta), `Admin Edit Adjustment for ${oldSale.invoice_no}`, newPayMethod]);
                         }
+
+                        // Remove any legacy 'adjustment' rows for this sale so ledger stays clean and exact
+                        db.run("DELETE FROM customer_ledger WHERE sale_id = ? AND type = 'adjustment'", [actualSaleId]);
+
+                        // Update the original invoice 'charge' ledger row to the exact new net amount
+                        db.get(
+                            "SELECT id FROM customer_ledger WHERE sale_id = ? AND customer_id = ? AND type = 'charge' ORDER BY id ASC LIMIT 1",
+                            [actualSaleId, targetCustomerId],
+                            (cErr, cRow) => {
+                                if (!cErr && cRow) {
+                                    db.run(
+                                        "UPDATE customer_ledger SET amount = ?, payment_method = ? WHERE id = ?",
+                                        [newNet, newPayMethod, cRow.id]
+                                    );
+                                } else if (!cErr && newNet > 0) {
+                                    db.run(
+                                        `INSERT INTO customer_ledger(uuid, customer_id, sale_id, amount, type, description, payment_method, created_at)
+                                         VALUES(?, ?, ?, ?, 'charge', ?, ?, COALESCE(?, datetime('now', 'localtime')))`,
+                                        [generateUUID(), targetCustomerId, actualSaleId, newNet, `Wholesale Invoice ${oldSale.invoice_no}`, newPayMethod, oldSale.created_at]
+                                    );
+                                }
+                            }
+                        );
+
+                        // Sync the initial checkout 'payment' ledger row for this sale (excluding later FIFO/Wasooli recoveries)
+                        db.get(
+                            `SELECT id FROM customer_ledger
+                             WHERE sale_id = ? AND customer_id = ? AND type = 'payment'
+                               AND (description IS NULL OR (description NOT LIKE '%FIFO%' AND description NOT LIKE '%Wasooli%' AND description NOT LIKE '%recovery%'))
+                             ORDER BY id ASC LIMIT 1`,
+                            [actualSaleId, targetCustomerId],
+                            (lpErr, lpRow) => {
+                                if (!lpErr && lpRow) {
+                                    if (newInitialPaid > 0) {
+                                        db.run(
+                                            "UPDATE customer_ledger SET amount = ?, payment_method = ? WHERE id = ?",
+                                            [newInitialPaid, newPayMethod, lpRow.id]
+                                        );
+                                    } else {
+                                        db.run("DELETE FROM customer_ledger WHERE id = ?", [lpRow.id]);
+                                    }
+                                } else if (!lpErr && newInitialPaid > 0) {
+                                    db.run(
+                                        `INSERT INTO customer_ledger(uuid, customer_id, sale_id, amount, type, description, payment_method, created_at)
+                                         VALUES(?, ?, ?, ?, 'payment', ?, ?, COALESCE(?, datetime('now', 'localtime')))`,
+                                        [generateUUID(), targetCustomerId, actualSaleId, newInitialPaid, `Payment for Invoice ${oldSale.invoice_no}`, newPayMethod, oldSale.created_at]
+                                    );
+                                }
+                            }
+                        );
                     } else {
-                        if (oldSale.customer_id && oldSale.remaining_balance > 0) {
-                            db.run("UPDATE customers SET balance = balance - ? WHERE id = ?", [oldSale.remaining_balance, oldSale.customer_id]);
+                        if (oldSale.customer_id) {
+                            const oldRem = parseFloat(oldSale.remaining_balance) || 0;
+                            if (oldRem !== 0) {
+                                db.run("UPDATE customers SET balance = balance - ? WHERE id = ?", [oldRem, oldSale.customer_id]);
+                            }
+                            db.run("DELETE FROM customer_ledger WHERE sale_id = ? AND customer_id = ? AND type IN ('charge', 'adjustment')", [actualSaleId, oldSale.customer_id]);
+                            db.run(
+                                `DELETE FROM customer_ledger
+                                 WHERE sale_id = ? AND customer_id = ? AND type = 'payment'
+                                   AND (description IS NULL OR (description NOT LIKE '%FIFO%' AND description NOT LIKE '%Wasooli%' AND description NOT LIKE '%recovery%'))`,
+                                [actualSaleId, oldSale.customer_id]
+                            );
                         }
-                        if (targetCustomerId && newRemaining > 0) {
-                            db.run("UPDATE customers SET balance = balance + ? WHERE id = ?", [newRemaining, targetCustomerId]);
-                            db.run(`
-                                INSERT INTO customer_ledger(uuid, customer_id, sale_id, amount, type, description, payment_method)
-VALUES(?, ?, ?, ?, 'charge', ?, ?)
-                            `, [generateUUID(), targetCustomerId, actualSaleId, newRemaining, `Invoice ${oldSale.invoice_no} assigned to customer`, newPayMethod]);
+                        if (targetCustomerId) {
+                            if (newRemaining !== 0) {
+                                db.run("UPDATE customers SET balance = balance + ? WHERE id = ?", [newRemaining, targetCustomerId]);
+                            }
+                            if (newNet > 0) {
+                                db.run(
+                                    `INSERT INTO customer_ledger(uuid, customer_id, sale_id, amount, type, description, payment_method, created_at)
+                                     VALUES(?, ?, ?, ?, 'charge', ?, ?, COALESCE(?, datetime('now', 'localtime')))`,
+                                    [generateUUID(), targetCustomerId, actualSaleId, newNet, `Wholesale Invoice ${oldSale.invoice_no}`, newPayMethod, oldSale.created_at]
+                                );
+                            }
+                            if (newInitialPaid > 0) {
+                                db.run(
+                                    `INSERT INTO customer_ledger(uuid, customer_id, sale_id, amount, type, description, payment_method, created_at)
+                                     VALUES(?, ?, ?, ?, 'payment', ?, ?, COALESCE(?, datetime('now', 'localtime')))`,
+                                    [generateUUID(), targetCustomerId, actualSaleId, newInitialPaid, `Payment for Invoice ${oldSale.invoice_no}`, newPayMethod, oldSale.created_at]
+                                );
+                            }
                         }
                     }
 
@@ -2709,10 +2928,18 @@ VALUES(?, ?, ?, ?, 'charge', ?, ?)
                         db.run("UPDATE inventory_stock SET quantity = quantity + ? WHERE variant_id = ?", [qty, oldIt.variant_id]);
                     });
 
-                    db.run("DELETE FROM sale_items WHERE sale_id = ?", [actualSaleId], (delErr) => {
+                    db.run("DELETE FROM sale_items WHERE sale_id = ?", [actualSaleId], async (delErr) => {
                         if (delErr) {
                             db.run("ROLLBACK");
                             return res.status(500).json({ error: delErr.message });
+                        }
+
+                        let factorMap;
+                        try {
+                            factorMap = await resolveServerConversionFactors(items);
+                        } catch (fErr) {
+                            db.run("ROLLBACK");
+                            return res.status(500).json({ error: fErr.message });
                         }
 
                         const itemStmt = db.prepare(`
@@ -2721,14 +2948,14 @@ VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
                         items.forEach(it => {
-                            const factor = parseFloat(it.conversion_factor || 1);
+                            const factor = getAuthoritativeFactor(factorMap, it.variant_id, it.packaging_type_id);
                             const eqQty = parseFloat(it.quantity || 0) * factor;
                             const itGross = parseFloat(it.quantity || 0) * parseFloat(it.price || 0);
                             const itTotal = itGross - parseFloat(it.discount || 0);
 
                             itemStmt.run(generateUUID(), actualSaleId, it.variant_id, it.packaging_type_id, it.unit_name || '', it.quantity, it.price, it.discount || 0, itTotal);
-                            db.run("UPDATE product_variants SET current_stock = current_stock - ? WHERE id = ?", [eqQty, it.variant_id]);
-                            db.run("UPDATE inventory_stock SET quantity = quantity - ? WHERE variant_id = ?", [eqQty, it.variant_id]);
+                            db.run("UPDATE product_variants SET current_stock = MAX(0, COALESCE(current_stock, 0) - ?) WHERE id = ?", [eqQty, it.variant_id]);
+                            db.run("UPDATE inventory_stock SET quantity = MAX(0, COALESCE(quantity, 0) - ?) WHERE variant_id = ?", [eqQty, it.variant_id]);
                         });
                         itemStmt.finalize((finErr) => {
                             if (finErr) {
@@ -2744,6 +2971,103 @@ VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
             }
         });
     });
+});
+
+// Admin-only: Delete Sale Invoice (reverses stock, customer/supplier balance, ledger, and checkout payment)
+app.delete('/api/sales/:id', authenticateToken, requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const txRun = (sql, params = []) => new Promise((resolve, reject) => {
+        db.run(sql, params, function (err) {
+            if (err) reject(err);
+            else resolve({ lastID: this.lastID, changes: this.changes });
+        });
+    });
+    const txGet = (sql, params = []) => new Promise((resolve, reject) => {
+        db.get(sql, params, (err, row) => (err ? reject(err) : resolve(row)));
+    });
+    const txAll = (sql, params = []) => new Promise((resolve, reject) => {
+        db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows || [])));
+    });
+
+    let txStarted = false;
+    try {
+        const sale = await txGet("SELECT * FROM sales WHERE id = ? OR uuid = ? OR invoice_no = ? LIMIT 1", [id, id, id]);
+        if (!sale) return res.status(404).json({ error: 'Sale invoice not found' });
+
+        const saleItems = await txAll(`
+            SELECT si.*, COALESCE(pp.conversion_factor, 1) as conversion_factor
+            FROM sale_items si
+            LEFT JOIN product_packagings pp ON (pp.variant_id = si.variant_id AND pp.packaging_type_id = si.packaging_type_id)
+            WHERE si.sale_id = ?
+        `, [sale.id]);
+
+        const netAmt = parseFloat(sale.net_amount) || 0;
+        const initPaid = sale.initial_amount_paid !== null && sale.initial_amount_paid !== undefined
+            ? (parseFloat(sale.initial_amount_paid) || 0)
+            : (parseFloat(sale.amount_paid) || 0);
+        const ledgerNetDelta = netAmt - initPaid;
+
+        await txRun("BEGIN TRANSACTION");
+        txStarted = true;
+
+        // 1. Restore sold stock using authoritative conversion_factor
+        for (const it of saleItems) {
+            const factor = parseFloat(it.conversion_factor) || 1;
+            const eqQty = (parseFloat(it.quantity) || 0) * factor;
+            if (eqQty > 0) {
+                await txRun("UPDATE product_variants SET current_stock = COALESCE(current_stock, 0) + ? WHERE id = ?", [eqQty, it.variant_id]);
+                await txRun("UPDATE inventory_stock SET quantity = COALESCE(quantity, 0) + ? WHERE variant_id = ?", [eqQty, it.variant_id]);
+            }
+        }
+
+        // 2. Reverse customer/supplier balance and remove invoice ledger + initial checkout payment rows
+        if (sale.customer_id) {
+            if (ledgerNetDelta !== 0) {
+                await txRun("UPDATE customers SET balance = balance - ? WHERE id = ?", [ledgerNetDelta, sale.customer_id]);
+            }
+            await txRun("DELETE FROM customer_ledger WHERE sale_id = ? AND type IN ('charge', 'adjustment')", [sale.id]);
+            await txRun(
+                `DELETE FROM customer_ledger
+                 WHERE sale_id = ? AND type = 'payment'
+                   AND (description IS NULL OR (description NOT LIKE '%FIFO%' AND description NOT LIKE '%Wasooli%' AND description NOT LIKE '%recovery%'))`,
+                [sale.id]
+            );
+        } else if (sale.supplier_id) {
+            if (ledgerNetDelta !== 0) {
+                await txRun("UPDATE suppliers SET balance = balance + ? WHERE id = ?", [ledgerNetDelta, sale.supplier_id]);
+            }
+            await txRun("DELETE FROM supplier_ledger WHERE supplier_id = ? AND description LIKE ?", [sale.supplier_id, `%${sale.invoice_no}%`]);
+        }
+
+        // Remove ONLY the initial checkout payment row in payments (keep any separate FIFO/Wasooli vouchers intact)
+        if (initPaid > 0 && sale.invoice_no) {
+            const checkoutPay = await txGet(
+                `SELECT id FROM payments
+                 WHERE reference_no = ?
+                   AND (notes IS NULL OR (notes NOT LIKE '%FIFO%' AND notes NOT LIKE '%Wasooli%' AND notes NOT LIKE '%recovery%' AND notes NOT LIKE '%Refund%' AND notes NOT LIKE '%return%'))
+                 ORDER BY id ASC LIMIT 1`,
+                [sale.invoice_no]
+            );
+            if (checkoutPay) {
+                await txRun("DELETE FROM payments WHERE id = ?", [checkoutPay.id]);
+            }
+        }
+
+        // 3. Delete sale_items, sale stock_movements, and sales row
+        await txRun("DELETE FROM stock_movements WHERE reference_id = ? AND reference_type = 'SALE'", [sale.invoice_no]);
+        await txRun("DELETE FROM sale_items WHERE sale_id = ?", [sale.id]);
+        await txRun("DELETE FROM sales WHERE id = ?", [sale.id]);
+
+        await txRun("COMMIT");
+        txStarted = false;
+
+        invalidateProductsCache();
+        logAudit(req.user?.id || 1, req.user?.username || 'admin', 'DELETE_SALE', 'sales', sale.id, `Admin deleted invoice ${sale.invoice_no} (Rs. ${netAmt})`);
+        res.json({ success: true, message: `Invoice ${sale.invoice_no} deleted and stock/balances reversed successfully.` });
+    } catch (err) {
+        if (txStarted) await txRun("ROLLBACK").catch(() => { });
+        res.status(500).json({ error: err.message || 'Failed to delete sale invoice' });
+    }
 });
 
 // ─── WHOLESALE CUSTOMERS & RUNNING LEDGERS ──────────────────────────────────
@@ -4113,7 +4437,7 @@ VALUES(?, ?, ?, ?, ?, 'payment', ?, ?, ?, ?)`,
     });
 });
 
-app.post('/api/purchases', authenticateToken, (req, res) => {
+app.post('/api/purchases', authenticateToken, async (req, res) => {
     const {
         supplier_id,
         supplier_invoice_no,
@@ -4129,6 +4453,13 @@ app.post('/api/purchases', authenticateToken, (req, res) => {
 
     if (!supplier_id || !Array.isArray(items) || items.length === 0 || !net_amount) {
         return res.status(400).json({ error: 'Supplier, items, and net amount required' });
+    }
+
+    let factorMap;
+    try {
+        factorMap = await resolveServerConversionFactors(items);
+    } catch (fErr) {
+        return res.status(500).json({ error: fErr.message });
     }
 
     const remainingBalance = net_amount - (amount_paid || 0);
@@ -4169,9 +4500,9 @@ VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 items.forEach(item => {
                     itemStmt.run(generateUUID(), purchaseId, item.variant_id, item.packaging_type_id, item.quantity, item.purchase_price, item.total);
 
-                    // Add Stock
-                    const factor = item.conversion_factor || 1;
-                    const equivalentQty = item.quantity * factor;
+                    // Add Stock using authoritative server-side packaging conversion factor
+                    const factor = getAuthoritativeFactor(factorMap, item.variant_id, item.packaging_type_id);
+                    const equivalentQty = (parseFloat(item.quantity) || 0) * factor;
 
                     db.run(`UPDATE product_variants SET current_stock = current_stock + ? WHERE id = ? `, [equivalentQty, item.variant_id]);
                     db.run(`UPDATE inventory_stock SET quantity = quantity + ? WHERE variant_id = ? `, [equivalentQty, item.variant_id]);
@@ -4388,60 +4719,130 @@ LIMIT ? OFFSET ?
 // ─── UNIVERSAL PAYMENTS & EXPENSES ───────────────────────────────────────────
 app.post('/api/payments', authenticateToken, (req, res) => {
     const { party_type, party_id, amount, payment_method, reference_no, notes, payment_date } = req.body;
-    if (!party_type || !party_id || !amount || amount <= 0) {
+    const payAmount = parseFloat(amount);
+    if (!party_type || !party_id || isNaN(payAmount) || payAmount <= 0) {
         return res.status(400).json({ error: 'Party Type (customer/supplier), Party ID, and valid Amount required' });
     }
 
-    db.serialize(() => {
-        db.run("BEGIN TRANSACTION");
-        const paymentUUID = generateUUID();
-        const nowTime = getLocalNow();
-        const nowDate = payment_date || getLocalDate();
+    const paymentUUID = generateUUID();
+    const nowTime = getLocalNow();
+    const nowDate = payment_date || getLocalDate();
+    const cleanMethod = payment_method || 'cash';
 
-        db.run(
-            `INSERT INTO payments(uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, payment_date, notes, created_at)
+    const runPaymentTx = (unpaidDocs = []) => {
+        db.serialize(() => {
+            db.run("BEGIN TRANSACTION");
+
+            // FIFO settlement across unpaid/partial invoices (sales for customer, purchases for supplier)
+            let remainingToAllocate = payAmount;
+            const settledRefs = [];
+            if (party_type === 'customer' && unpaidDocs.length > 0) {
+                for (const sale of unpaidDocs) {
+                    if (remainingToAllocate <= 0.001) break;
+                    const saleRem = parseFloat(sale.remaining_balance) || 0;
+                    const allocate = Math.min(remainingToAllocate, saleRem);
+                    const newPaid = (parseFloat(sale.amount_paid) || 0) + allocate;
+                    const newRem = Math.max(0, (parseFloat(sale.net_amount) || 0) - newPaid);
+                    const newStatus = newRem <= 0.01 ? 'paid' : 'partial';
+                    db.run(
+                        `UPDATE sales SET amount_paid = ?, remaining_balance = ?, payment_status = ? WHERE id = ?`,
+                        [newPaid, newRem, newStatus, sale.id]
+                    );
+                    if (sale.invoice_no) settledRefs.push(sale.invoice_no);
+                    remainingToAllocate -= allocate;
+                }
+            } else if (party_type === 'supplier' && unpaidDocs.length > 0) {
+                for (const pur of unpaidDocs) {
+                    if (remainingToAllocate <= 0.001) break;
+                    const purRem = parseFloat(pur.remaining_balance) || 0;
+                    const allocate = Math.min(remainingToAllocate, purRem);
+                    const newPaid = (parseFloat(pur.amount_paid) || 0) + allocate;
+                    const newRem = Math.max(0, (parseFloat(pur.net_amount) || 0) - newPaid);
+                    db.run(
+                        `UPDATE purchases SET amount_paid = ?, remaining_balance = ? WHERE id = ?`,
+                        [newPaid, newRem, pur.id]
+                    );
+                    if (pur.supplier_invoice_no) settledRefs.push(pur.supplier_invoice_no);
+                    remainingToAllocate -= allocate;
+                }
+            }
+
+            const finalRef = (reference_no && String(reference_no).trim())
+                ? String(reference_no).trim()
+                : (settledRefs.length > 0 ? settledRefs.join(', ') : '');
+            const finalNotes = (notes && String(notes).trim())
+                ? String(notes).trim()
+                : (party_type === 'customer' && settledRefs.length > 0
+                    ? `FIFO Payment received across ${settledRefs.length} sale invoice(s)`
+                    : (party_type === 'customer' ? `Payment Received (${cleanMethod})` : `Payment Made (${cleanMethod})`));
+
+            db.run(
+                `INSERT INTO payments(uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, payment_date, notes, created_at)
 VALUES(?, ?, ?, ?, ?, ?, ?, 'DEVICE-CASHIER-01', ?, ?, ?)`,
-            [paymentUUID, party_type, party_id, amount, payment_method || 'cash', reference_no || '', req.user.id, nowDate, notes || '', nowTime],
-            function (err) {
-                if (err) {
-                    db.run("ROLLBACK");
-                    return res.status(500).json({ error: err.message });
-                }
-                const paymentId = this.lastID;
+                [paymentUUID, party_type, party_id, payAmount, cleanMethod, finalRef, req.user.id, nowDate, finalNotes, nowTime],
+                function (err) {
+                    if (err) {
+                        db.run("ROLLBACK");
+                        return res.status(500).json({ error: err.message });
+                    }
+                    const paymentId = this.lastID;
 
-                if (party_type === 'customer') {
-                    db.run(
-                        `INSERT INTO customer_ledger(uuid, customer_id, payment_id, amount, type, description, payment_method, payment_date, created_at)
+                    if (party_type === 'customer') {
+                        db.run(
+                            `INSERT INTO customer_ledger(uuid, customer_id, payment_id, amount, type, description, payment_method, payment_date, created_at)
 VALUES(?, ?, ?, ?, 'payment', ?, ?, ?, ?)`,
-                        [generateUUID(), party_id, paymentId, amount, notes || `Payment Received(${payment_method})`, payment_method || 'cash', nowDate, nowTime]
-                    );
-                    db.run(`UPDATE customers SET balance = balance - ? WHERE id = ? `, [amount, party_id]);
+                            [generateUUID(), party_id, paymentId, payAmount, finalNotes, cleanMethod, nowDate, nowTime]
+                        );
+                        db.run(`UPDATE customers SET balance = balance - ? WHERE id = ? `, [payAmount, party_id]);
 
-                    if ((payment_method || 'cash') === 'cash') {
-                        db.run(`UPDATE cash_registers SET customer_payments = customer_payments + ? WHERE user_id = ? AND status = 'open'`, [amount, req.user.id]);
-                    }
-                } else if (party_type === 'supplier') {
-                    db.run(
-                        `INSERT INTO supplier_ledger(uuid, supplier_id, payment_id, amount, type, description, payment_date, created_at)
+                        if (cleanMethod === 'cash') {
+                            db.run(`UPDATE cash_registers SET customer_payments = customer_payments + ? WHERE user_id = ? AND status = 'open'`, [payAmount, req.user.id]);
+                        }
+                    } else if (party_type === 'supplier') {
+                        db.run(
+                            `INSERT INTO supplier_ledger(uuid, supplier_id, payment_id, amount, type, description, payment_date, created_at)
 VALUES(?, ?, ?, ?, 'payment', ?, ?, ?)`,
-                        [generateUUID(), party_id, paymentId, amount, notes || `Payment Made(${payment_method})`, nowDate, nowTime]
-                    );
-                    db.run(`UPDATE suppliers SET balance = balance - ? WHERE id = ? `, [amount, party_id]);
+                            [generateUUID(), party_id, paymentId, payAmount, finalNotes, nowDate, nowTime]
+                        );
+                        db.run(`UPDATE suppliers SET balance = balance - ? WHERE id = ? `, [payAmount, party_id]);
 
-                    if ((payment_method || 'cash') === 'cash') {
-                        db.run(`UPDATE cash_registers SET cash_withdrawals = cash_withdrawals + ? WHERE user_id = ? AND status = 'open'`, [amount, req.user.id]);
+                        if (cleanMethod === 'cash') {
+                            db.run(`UPDATE cash_registers SET cash_withdrawals = cash_withdrawals + ? WHERE user_id = ? AND status = 'open'`, [payAmount, req.user.id]);
+                        }
                     }
-                }
 
-                db.run("COMMIT", (err) => {
-                    if (err) return res.status(500).json({ error: err.message });
-                    logAudit(req.user.id, req.user.username, 'CREATE_PAYMENT', party_type, party_id, `Amount: ${amount} (${payment_method})`);
-                    syncEngine.enqueueSync('PAYMENT', 'payments', paymentId, req.body);
-                    res.json({ success: true, paymentId });
-                });
+                    db.run("COMMIT", (commitErr) => {
+                        if (commitErr) return res.status(500).json({ error: commitErr.message });
+                        logAudit(req.user.id, req.user.username, 'CREATE_PAYMENT', party_type, party_id, `Amount: ${payAmount} (${cleanMethod})${settledRefs.length > 0 ? ' -> ' + settledRefs.join(', ') : ''}`);
+                        syncEngine.enqueueSync('PAYMENT', 'payments', paymentId, req.body);
+                        res.json({ success: true, paymentId, settledInvoices: settledRefs });
+                    });
+                }
+            );
+        });
+    };
+
+    if (party_type === 'customer') {
+        db.all(
+            `SELECT id, invoice_no, net_amount, amount_paid, remaining_balance FROM sales WHERE customer_id = ? AND remaining_balance > 0 AND status != 'void' ORDER BY created_at ASC, id ASC`,
+            [party_id],
+            (err, rows) => {
+                if (err) return res.status(500).json({ error: err.message });
+                runPaymentTx(rows || []);
             }
         );
-    });
+    } else if (party_type === 'supplier') {
+        db.all(
+            `SELECT id, supplier_invoice_no, net_amount, amount_paid, remaining_balance FROM purchases WHERE supplier_id = ? AND remaining_balance > 0 ORDER BY created_at ASC, id ASC`,
+            [party_id],
+            (err, rows) => {
+                if (err) return res.status(500).json({ error: err.message });
+                runPaymentTx(rows || []);
+            }
+        );
+    } else {
+        runPaymentTx([]);
+    }
 });
 
 app.get('/api/payments', (req, res) => {
@@ -4647,6 +5048,253 @@ app.get('/api/payments/:id', (req, res) => {
         if (err) return res.status(500).json({ error: err.message });
         if (!row) return res.status(404).json({ error: 'Payment voucher not found' });
         res.json(row);
+    });
+});
+
+// Admin-only: Edit Payment Voucher (syncs customer/supplier balance, ledger, and linked invoice)
+app.put('/api/payments/:id', authenticateToken, requireAdmin, (req, res) => {
+    const paymentId = req.params.id;
+    const { amount, payment_method, payment_date, reference_no, notes } = req.body;
+    const newAmount = parseFloat(amount);
+    if (isNaN(newAmount) || newAmount <= 0) {
+        return res.status(400).json({ error: 'Valid positive payment amount is required' });
+    }
+
+    db.get("SELECT * FROM payments WHERE id = ? OR uuid = ?", [paymentId, paymentId], (err, oldPay) => {
+        if (err) return res.status(500).json({ error: err.message });
+        if (!oldPay) return res.status(404).json({ error: 'Payment voucher not found' });
+
+        const actualId = oldPay.id;
+        const oldAmount = parseFloat(oldPay.amount) || 0;
+        const delta = newAmount - oldAmount;
+        const newMethod = (payment_method || oldPay.payment_method || 'cash').trim();
+        const newDate = (payment_date && String(payment_date).trim()) ? String(payment_date).trim() : (oldPay.payment_date || getLocalDate());
+        const newRef = reference_no !== undefined ? String(reference_no).trim() : (oldPay.reference_no || '');
+        const newNotes = notes !== undefined ? String(notes).trim() : (oldPay.notes || '');
+
+        db.serialize(() => {
+            db.run("BEGIN TRANSACTION");
+
+            db.run(
+                `UPDATE payments SET amount = ?, payment_method = ?, payment_date = ?, reference_no = ?, notes = ? WHERE id = ?`,
+                [newAmount, newMethod, newDate, newRef, newNotes, actualId],
+                (upErr) => {
+                    if (upErr) {
+                        db.run("ROLLBACK");
+                        return res.status(500).json({ error: upErr.message });
+                    }
+
+                    const finishCommit = () => {
+                        db.run("COMMIT", (cErr) => {
+                            if (cErr) return res.status(500).json({ error: cErr.message });
+                            logAudit(req.user?.id || 1, req.user?.username || 'admin', 'EDIT_PAYMENT', 'payments', actualId, `Admin edited ${oldPay.party_type} payment #${actualId}: Rs. ${oldAmount} -> Rs. ${newAmount}`);
+                            res.json({ success: true, message: 'Payment updated successfully', id: actualId });
+                        });
+                    };
+
+                    if (oldPay.party_type === 'customer' && oldPay.party_id) {
+                        if (delta !== 0) {
+                            db.run("UPDATE customers SET balance = balance - ? WHERE id = ?", [delta, oldPay.party_id]);
+                        }
+                        db.run(
+                            `UPDATE customer_ledger SET amount = ?, payment_method = ?, payment_date = ? WHERE payment_id = ?`,
+                            [newAmount, newMethod, newDate, actualId]
+                        );
+
+                        // If single invoice linked in reference_no, sync its paid/remaining balance
+                        const refTokens = String(oldPay.reference_no || newRef || '').match(/INV-[A-Za-z0-9_-]+/gi) || [];
+                        if (delta !== 0 && refTokens.length === 1) {
+                            db.get("SELECT id, net_amount, amount_paid FROM sales WHERE invoice_no = ? LIMIT 1", [refTokens[0]], (sErr, saleRow) => {
+                                if (!sErr && saleRow) {
+                                    const net = parseFloat(saleRow.net_amount) || 0;
+                                    const updatedPaid = Math.max(0, Math.min(net, (parseFloat(saleRow.amount_paid) || 0) + delta));
+                                    const updatedRem = Math.max(0, net - updatedPaid);
+                                    const updatedStatus = updatedPaid >= net ? 'paid' : (updatedPaid > 0 ? 'partial' : 'unpaid');
+                                    db.run(
+                                        "UPDATE sales SET amount_paid = ?, remaining_balance = ?, payment_status = ? WHERE id = ?",
+                                        [updatedPaid, updatedRem, updatedStatus, saleRow.id],
+                                        () => finishCommit()
+                                    );
+                                } else {
+                                    finishCommit();
+                                }
+                            });
+                        } else {
+                            finishCommit();
+                        }
+                    } else if (oldPay.party_type === 'supplier' && oldPay.party_id) {
+                        if (delta !== 0) {
+                            db.run("UPDATE suppliers SET balance = balance - ? WHERE id = ?", [delta, oldPay.party_id]);
+                        }
+                        db.run(
+                            `UPDATE supplier_ledger SET amount = ?, payment_method = ?, payment_date = ? WHERE payment_id = ?`,
+                            [newAmount, newMethod, newDate, actualId]
+                        );
+                        finishCommit();
+                    } else {
+                        finishCommit();
+                    }
+                }
+            );
+        });
+    });
+});
+
+// Admin-only: Delete Payment Voucher (reverses customer/supplier balance, ledger, and linked invoice paid amounts)
+app.delete('/api/payments/:id', authenticateToken, requireAdmin, (req, res) => {
+    const paymentId = req.params.id;
+    db.get("SELECT * FROM payments WHERE id = ? OR uuid = ?", [paymentId, paymentId], (err, pay) => {
+        if (err) return res.status(500).json({ error: err.message });
+        if (!pay) return res.status(404).json({ error: 'Payment voucher not found' });
+
+        const actualId = pay.id;
+        const payAmount = parseFloat(pay.amount) || 0;
+
+        db.serialize(() => {
+            db.run("BEGIN TRANSACTION");
+
+            const finalizeDelete = () => {
+                db.run("DELETE FROM payments WHERE id = ?", [actualId], (delErr) => {
+                    if (delErr) {
+                        db.run("ROLLBACK");
+                        return res.status(500).json({ error: delErr.message });
+                    }
+                    db.run("COMMIT", (cErr) => {
+                        if (cErr) return res.status(500).json({ error: cErr.message });
+                        logAudit(req.user?.id || 1, req.user?.username || 'admin', 'DELETE_PAYMENT', 'payments', actualId, `Admin deleted ${pay.party_type} payment #${actualId} (Rs. ${payAmount})`);
+                        res.json({ success: true, message: 'Payment deleted and balances reversed successfully' });
+                    });
+                });
+            };
+
+            if (pay.party_type === 'customer' && pay.party_id) {
+                db.run("UPDATE customers SET balance = balance + ? WHERE id = ?", [payAmount, pay.party_id]);
+                db.run("DELETE FROM customer_ledger WHERE payment_id = ?", [actualId]);
+
+                // Reverse paid amount on linked sale invoice(s) (exact invoice match first, else LIFO on customer's paid/partial sales)
+                const refTokens = String(pay.reference_no || '').match(/INV-[A-Za-z0-9_-]+/gi) || [];
+                const saleQuery = refTokens.length > 0
+                    ? `SELECT id, net_amount, amount_paid, initial_amount_paid FROM sales WHERE invoice_no IN (${refTokens.map(() => '?').join(',')}) AND amount_paid > 0 ORDER BY id DESC`
+                    : `SELECT id, net_amount, amount_paid, initial_amount_paid FROM sales WHERE customer_id = ? AND amount_paid > 0 ORDER BY created_at DESC, id DESC`;
+                const saleParams = refTokens.length > 0 ? refTokens : [pay.party_id];
+
+                db.all(saleQuery, saleParams, (sErr, saleRows) => {
+                    if (!sErr && Array.isArray(saleRows) && saleRows.length > 0) {
+                        let remainingToReverse = payAmount;
+                        for (const sRow of saleRows) {
+                            if (remainingToReverse <= 0.001) break;
+                            const curPaid = parseFloat(sRow.amount_paid) || 0;
+                            const net = parseFloat(sRow.net_amount) || 0;
+                            const deduct = Math.min(curPaid, remainingToReverse);
+                            const newPaid = Math.max(0, curPaid - deduct);
+                            const newRem = Math.max(0, net - newPaid);
+                            const newStatus = newPaid >= net ? 'paid' : (newPaid > 0 ? 'partial' : 'unpaid');
+                            const curInit = sRow.initial_amount_paid !== null && sRow.initial_amount_paid !== undefined ? parseFloat(sRow.initial_amount_paid) : curPaid;
+                            const newInit = Math.min(curInit, newPaid);
+                            db.run(
+                                "UPDATE sales SET amount_paid = ?, initial_amount_paid = ?, remaining_balance = ?, payment_status = ? WHERE id = ?",
+                                [newPaid, newInit, newRem, newStatus, sRow.id]
+                            );
+                            remainingToReverse -= deduct;
+                        }
+                    }
+                    finalizeDelete();
+                });
+            } else if (pay.party_type === 'customer' && (!pay.party_id || Number(pay.party_id) === 0)) {
+                // Walk-in customer payment deletion: MUST create or link a real customer account so the reversed due appears in Customers & Ledger
+                const reqBody = req.body || {};
+                const linkCustomerId = reqBody.customer_id ? parseInt(reqBody.customer_id, 10) : null;
+                const newCust = reqBody.new_customer || null;
+
+                if (!linkCustomerId && (!newCust || !String(newCust.name || '').trim())) {
+                    db.run("ROLLBACK");
+                    return res.status(400).json({
+                        error: 'CUSTOMER_LEDGER_REQUIRED',
+                        message: 'Customer details are required to create a ledger account before deleting a walk-in payment.'
+                    });
+                }
+
+                const attachAndReverseWalkin = (resolvedCustId) => {
+                    const refTokens = String(pay.reference_no || '').match(/INV-[A-Za-z0-9_-]+/gi) || [];
+                    const nowTime = getLocalNow();
+                    const nowDate = pay.payment_date || getLocalDate();
+
+                    const finishWalkinLedger = (linkedSale) => {
+                        if (linkedSale) {
+                            const curPaid = parseFloat(linkedSale.amount_paid) || 0;
+                            const net = parseFloat(linkedSale.net_amount) || 0;
+                            const deduct = Math.min(curPaid, payAmount);
+                            const newPaid = Math.max(0, curPaid - deduct);
+                            const newRem = Math.max(0, net - newPaid);
+                            const newStatus = newPaid >= net ? 'paid' : (newPaid > 0 ? 'partial' : 'unpaid');
+                            const curInit = linkedSale.initial_amount_paid !== null && linkedSale.initial_amount_paid !== undefined ? parseFloat(linkedSale.initial_amount_paid) : curPaid;
+                            const newInit = Math.min(curInit, newPaid);
+
+                            db.run(
+                                "UPDATE sales SET customer_id = ?, amount_paid = ?, initial_amount_paid = ?, remaining_balance = ?, payment_status = ? WHERE id = ?",
+                                [resolvedCustId, newPaid, newInit, newRem, newStatus, linkedSale.id]
+                            );
+                            db.run(
+                                `INSERT INTO customer_ledger(uuid, customer_id, sale_id, amount, type, description, payment_method, payment_date, created_at)
+                                 VALUES(?, ?, ?, ?, 'charge', ?, ?, ?, ?)`,
+                                [generateUUID(), resolvedCustId, linkedSale.id, net, `Wholesale Invoice ${linkedSale.invoice_no}`, linkedSale.payment_method || pay.payment_method || 'cash', nowDate, linkedSale.created_at || nowTime]
+                            );
+                            if (newPaid > 0) {
+                                db.run(
+                                    `INSERT INTO customer_ledger(uuid, customer_id, sale_id, amount, type, description, payment_method, payment_date, created_at)
+                                     VALUES(?, ?, ?, ?, 'payment', ?, ?, ?, ?)`,
+                                    [generateUUID(), resolvedCustId, linkedSale.id, newPaid, `Payment for Invoice ${linkedSale.invoice_no}`, pay.payment_method || 'cash', nowDate, linkedSale.created_at || nowTime]
+                                );
+                            }
+                            db.run("UPDATE customers SET balance = balance + ? WHERE id = ?", [newRem, resolvedCustId]);
+                        } else {
+                            db.run(
+                                `INSERT INTO customer_ledger(uuid, customer_id, sale_id, amount, type, description, payment_method, payment_date, created_at)
+                                 VALUES(?, ?, NULL, ?, 'charge', ?, ?, ?, ?)`,
+                                [generateUUID(), resolvedCustId, payAmount, `Reversed Walk-in Payment #${actualId}`, pay.payment_method || 'cash', nowDate, nowTime]
+                            );
+                            db.run("UPDATE customers SET balance = balance + ? WHERE id = ?", [payAmount, resolvedCustId]);
+                        }
+                        finalizeDelete();
+                    };
+
+                    if (refTokens.length > 0) {
+                        db.get("SELECT * FROM sales WHERE invoice_no = ? LIMIT 1", [refTokens[0]], (sErr, saleRow) => {
+                            finishWalkinLedger(!sErr ? saleRow : null);
+                        });
+                    } else {
+                        finishWalkinLedger(null);
+                    }
+                };
+
+                if (linkCustomerId) {
+                    attachAndReverseWalkin(linkCustomerId);
+                } else {
+                    const cName = String(newCust.name || '').trim();
+                    const cBiz = String(newCust.business_name || cName).trim();
+                    const cPhone = String(newCust.phone || '').trim();
+                    const cAddr = String(newCust.address || 'Timergara').trim();
+                    db.run(
+                        `INSERT INTO customers (uuid, name, business_name, phone, mobile, address, credit_limit, opening_balance, balance, is_deleted)
+                         VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 0)`,
+                        [generateUUID(), cName, cBiz, cPhone, cPhone, cAddr],
+                        function (cErr) {
+                            if (cErr) {
+                                db.run("ROLLBACK");
+                                return res.status(500).json({ error: 'Failed to create customer account: ' + cErr.message });
+                            }
+                            attachAndReverseWalkin(this.lastID);
+                        }
+                    );
+                }
+            } else if (pay.party_type === 'supplier' && pay.party_id) {
+                db.run("UPDATE suppliers SET balance = balance + ? WHERE id = ?", [payAmount, pay.party_id]);
+                db.run("DELETE FROM supplier_ledger WHERE payment_id = ?", [actualId]);
+                finalizeDelete();
+            } else {
+                finalizeDelete();
+            }
+        });
     });
 });
 
@@ -5225,9 +5873,10 @@ app.post('/api/users', authenticateToken, requireAdmin, (req, res) => {
     }
 
     const uuid = generateUUID();
+    const hashedPassword = bcrypt.hashSync(String(password), 10);
     db.run(
         "INSERT INTO users (uuid, username, password, role, full_name, phone) VALUES (?, ?, ?, ?, ?, ?)",
-        [uuid, username, password, role, full_name || '', phone || ''],
+        [uuid, username, hashedPassword, role, full_name || '', phone || ''],
         function (err) {
             if (err) return res.status(500).json({ error: err.message });
             logAudit(req.user.id, req.user.username, 'CREATE_USER', 'users', this.lastID, `Created ${role} user: ${username} `);
@@ -5250,10 +5899,17 @@ app.delete('/api/users/:id', authenticateToken, requireAdmin, (req, res) => {
 });
 
 // ─── SALES RETURNS & PURCHASE RETURNS ───────────────────────────────────────
-app.post('/api/sales/returns', authenticateToken, (req, res) => {
+app.post('/api/sales/returns', authenticateToken, async (req, res) => {
     const { sale_id, customer_id, return_type, refund_method = 'credit', items, total_refund, remarks } = req.body;
     if (!Array.isArray(items) || items.length === 0 || !total_refund) {
         return res.status(400).json({ error: 'Return items and refund amount required' });
+    }
+
+    let factorMap;
+    try {
+        factorMap = await resolveServerConversionFactors(items);
+    } catch (fErr) {
+        return res.status(500).json({ error: fErr.message });
     }
 
     const returnNow = getLocalNow();
@@ -5290,8 +5946,8 @@ VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'SALE_RETURN', ?, ?, ?)
                     items.forEach(it => {
                         itemStmt.run(generateUUID(), returnId, it.variant_id, it.packaging_type_id, it.quantity, it.refund_price);
 
-                        const factor = it.conversion_factor || 1;
-                        const equivalentQty = it.quantity * factor;
+                        const factor = getAuthoritativeFactor(factorMap, it.variant_id, it.packaging_type_id);
+                        const equivalentQty = (parseFloat(it.quantity) || 0) * factor;
                         const delta = return_type === 'damaged' ? 0 : equivalentQty;
 
                         // If saleable stock: increase stock back!
@@ -5449,7 +6105,12 @@ app.post('/api/sales/returns/:id/void', authenticateToken, requireAdmin, (req, r
         const returnNow = getLocalNow();
         const returnDate = getLocalDate();
 
-        db.all("SELECT * FROM sale_return_items WHERE sale_return_id = ?", [ret.id], (itemsErr, items) => {
+        db.all(`
+            SELECT sri.*, COALESCE(pp.conversion_factor, 1) as conversion_factor
+            FROM sale_return_items sri
+            LEFT JOIN product_packagings pp ON pp.variant_id = sri.variant_id AND pp.packaging_type_id = sri.packaging_type_id
+            WHERE sri.sale_return_id = ?
+        `, [ret.id], (itemsErr, items) => {
             if (itemsErr) return res.status(500).json({ error: itemsErr.message });
 
             db.serialize(() => {
@@ -5492,16 +6153,18 @@ VALUES(?, ?, ?, ?, ?, 'charge', ?, 'adjustment', ?, ?)`,
                     }
                 }
 
-                // 3. Reverse Inventory (if stock was restocked, remove it back)
+                // 3. Reverse Inventory (if stock was restocked, remove equivalent base quantity back)
                 if (ret.return_type !== 'damaged' && items && items.length > 0) {
                     items.forEach(it => {
-                        db.run(`UPDATE product_variants SET current_stock = current_stock - ? WHERE id = ? `, [it.quantity, it.variant_id]);
-                        db.run(`UPDATE inventory_stock SET quantity = quantity - ? WHERE variant_id = ? `, [it.quantity, it.variant_id]);
+                        const factor = parseFloat(it.conversion_factor) || 1;
+                        const equivalentQty = (parseFloat(it.quantity) || 0) * factor;
+                        db.run(`UPDATE product_variants SET current_stock = MAX(0, COALESCE(current_stock, 0) - ?) WHERE id = ? `, [equivalentQty, it.variant_id]);
+                        db.run(`UPDATE inventory_stock SET quantity = MAX(0, COALESCE(quantity, 0) - ?) WHERE variant_id = ? `, [equivalentQty, it.variant_id]);
 
                         db.run(
                             `INSERT INTO stock_movements(uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, reference_id, reference_type, notes, user_id, created_at)
 VALUES(?, ?, ?, 'RETURN_VOID', ?, ?, ?, 'SALE_RETURN', ?, ?, ?)`,
-                            [generateUUID(), it.variant_id, it.packaging_type_id, -it.quantity, -it.quantity, String(ret.id), `Void reversal of restocked return #${cnNumber} `, req.user.id, returnNow]
+                            [generateUUID(), it.variant_id, it.packaging_type_id, -it.quantity, -equivalentQty, String(ret.id), `Void reversal of restocked return #${cnNumber} `, req.user.id, returnNow]
                         );
                     });
                 }
@@ -5671,10 +6334,17 @@ app.post('/api/sales/returns/:id/send-whatsapp', authenticateToken, async (req, 
     }
 });
 
-app.post('/api/purchases/returns', authenticateToken, (req, res) => {
+app.post('/api/purchases/returns', authenticateToken, async (req, res) => {
     const { purchase_id, supplier_id, items, total_amount, refund_method = 'credit', remarks } = req.body;
     if (!supplier_id || !Array.isArray(items) || items.length === 0 || !total_amount) {
         return res.status(400).json({ error: 'Supplier, items, and total amount required' });
+    }
+
+    let factorMap;
+    try {
+        factorMap = await resolveServerConversionFactors(items);
+    } catch (fErr) {
+        return res.status(500).json({ error: fErr.message });
     }
 
     db.serialize(() => {
@@ -5707,12 +6377,12 @@ app.post('/api/purchases/returns', authenticateToken, (req, res) => {
                 items.forEach(it => {
                     itemStmt.run(generateUUID(), returnId, it.variant_id, it.packaging_type_id, it.quantity, it.return_price);
 
-                    const factor = it.conversion_factor || 1;
-                    const equivalentQty = it.quantity * factor;
+                    const factor = getAuthoritativeFactor(factorMap, it.variant_id, it.packaging_type_id);
+                    const equivalentQty = (parseFloat(it.quantity) || 0) * factor;
 
                     // Deduct returned stock
-                    db.run(`UPDATE product_variants SET current_stock = current_stock - ? WHERE id = ?`, [equivalentQty, it.variant_id]);
-                    db.run(`UPDATE inventory_stock SET quantity = quantity - ? WHERE variant_id = ?`, [equivalentQty, it.variant_id]);
+                    db.run(`UPDATE product_variants SET current_stock = MAX(0, COALESCE(current_stock, 0) - ?) WHERE id = ?`, [equivalentQty, it.variant_id]);
+                    db.run(`UPDATE inventory_stock SET quantity = MAX(0, COALESCE(quantity, 0) - ?) WHERE variant_id = ?`, [equivalentQty, it.variant_id]);
 
                     movementStmt.run(
                         generateUUID(), it.variant_id, it.packaging_type_id,
@@ -6460,43 +7130,48 @@ const mountLanStaticRoutes = (expressApp) => {
 
 mountLanStaticRoutes(app);
 
-// Bind to 0.0.0.0 so all LAN devices (Wi-Fi, Ethernet, Localhost) can connect
-app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Hilal Wholesaler Express Server listening on http://0.0.0.0:${PORT} (LAN Ready)`);
-    // Initialize WhatsApp & Reminder Scheduler in background
-    setTimeout(() => {
-        try {
-            whatsappService.initWhatsApp();
-            schedulerService.scheduleReminderJob();
-            schedulerService.scheduleAutoBackupJob();
-        } catch (e) {
-            console.error('[WhatsApp Service] Startup init failed:', e.message);
-        }
-    }, 1000);
-
-    // Startup database optimization (15s after boot)
-    setTimeout(() => {
-        try {
-            db.run("DELETE FROM sync_queue WHERE status = 'SYNCED' AND created_at < datetime('now', '-3 days')");
-            db.run("PRAGMA optimize");
-        } catch (e) { }
-    }, 15000);
-
-    // Daily Automatic Database Compaction & Defragmentation (keeps file size under 5-8 MB)
-    const TWENTY_FOUR_HOURS = 24 * 60 * 60 * 1000;
-    setInterval(() => {
-        try {
-            console.log('[Database Optimizer] Running scheduled daily auto-compaction...');
-            if (typeof db.cleanAndCompactDatabase === 'function') {
-                db.cleanAndCompactDatabase((err) => {
-                    if (err) console.error('[Database Optimizer] Scheduled compaction error:', err.message);
-                    else console.log('[Database Optimizer] Scheduled compaction finished.');
-                });
+// Bind to 0.0.0.0 only AFTER versioned database migrations have been verified
+Promise.resolve(db.migrationsReady).then(() => {
+    app.listen(PORT, '0.0.0.0', () => {
+        console.log(`Hilal Wholesaler Express Server listening on http://0.0.0.0:${PORT} (LAN Ready)`);
+        // Initialize WhatsApp & Reminder Scheduler in background
+        setTimeout(() => {
+            try {
+                whatsappService.initWhatsApp();
+                schedulerService.scheduleReminderJob();
+                schedulerService.scheduleAutoBackupJob();
+            } catch (e) {
+                console.error('[WhatsApp Service] Startup init failed:', e.message);
             }
-        } catch (e) {
-            console.error('[Database Optimizer] Daily job error:', e);
-        }
-    }, TWENTY_FOUR_HOURS);
+        }, 1000);
+
+        // Startup database optimization (15s after boot)
+        setTimeout(() => {
+            try {
+                db.run("DELETE FROM sync_queue WHERE status = 'SYNCED' AND created_at < datetime('now', '-3 days')");
+                db.run("PRAGMA optimize");
+            } catch (e) { }
+        }, 15000);
+
+        // Daily Automatic Database Compaction & Defragmentation (keeps file size under 5-8 MB)
+        const TWENTY_FOUR_HOURS = 24 * 60 * 60 * 1000;
+        setInterval(() => {
+            try {
+                console.log('[Database Optimizer] Running scheduled daily auto-compaction...');
+                if (typeof db.cleanAndCompactDatabase === 'function') {
+                    db.cleanAndCompactDatabase((err) => {
+                        if (err) console.error('[Database Optimizer] Scheduled compaction error:', err.message);
+                        else console.log('[Database Optimizer] Scheduled compaction finished.');
+                    });
+                }
+            } catch (e) {
+                console.error('[Database Optimizer] Daily job error:', e);
+            }
+        }, TWENTY_FOUR_HOURS);
+    });
+}).catch((migErr) => {
+    console.error('[Backend Server] Refusing to accept requests because database migrations failed:', migErr);
+    process.exit(1);
 });
 
 // Optional secondary LAN static frontend listener on Port 3000 (skips gracefully if Next.js dev server is active)

@@ -78,12 +78,20 @@ function createWindow() {
   if (isDev) {
     const staticPath = 'http://localhost:3000';
     waitForNextJs(staticPath)
-      .then(() => {
+      .then(async () => {
+        // Clear stale HTTP disk cache (e.g. cached 301/308 trailingSlash redirects & static-export JS chunks)
+        // without touching localStorage (login token, cart, settings remain intact)
+        try {
+          await mainWindow.webContents.session.clearCache();
+        } catch (_) { }
         mainWindow.loadURL(staticPath);
         mainWindow.webContents.openDevTools();
       })
-      .catch((err) => {
+      .catch(async (err) => {
         console.error(err.message);
+        try {
+          await mainWindow.webContents.session.clearCache();
+        } catch (_) { }
         mainWindow.loadURL(staticPath);
       });
   } else {

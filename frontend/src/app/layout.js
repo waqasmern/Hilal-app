@@ -20,6 +20,25 @@ if (typeof window !== 'undefined' && !window.__fetchPatched) {
                 input = input.replace('http://localhost:5000', dynamicBase);
             }
         }
+        const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+        if (urlStr.includes('/api/')) {
+            const token = localStorage.getItem('token');
+            if (token && token !== 'null' && token !== 'undefined') {
+                const nextInit = { ...(init || {}) };
+                if (nextInit.headers instanceof Headers) {
+                    if (!nextInit.headers.has('Authorization')) {
+                        nextInit.headers.set('Authorization', `Bearer ${token}`);
+                    }
+                } else {
+                    const hdrs = { ...(nextInit.headers || {}) };
+                    if (!hdrs['Authorization'] && !hdrs['authorization']) {
+                        hdrs['Authorization'] = `Bearer ${token}`;
+                    }
+                    nextInit.headers = hdrs;
+                }
+                return originalFetch.call(this, input, nextInit);
+            }
+        }
         return originalFetch.call(this, input, init);
     };
 }

@@ -1217,8 +1217,11 @@ export default function ReportsPage() {
                                             const settledStr = sale.settled_later_at || sale.settled_later_date || '';
                                             const settledYMD = settledStr ? String(settledStr).slice(0, 10) : '';
                                             const isSettledLater = Boolean(sale.is_settled_later) || (Number(sale.amount_paid || 0) > initPaid);
+                                            const todayYMD = new Date().toISOString().slice(0, 10);
                                             const isPaidLaterAfterRange = Boolean(
-                                                dateDuration !== 'all' && endDate && isSettledLater && (!settledYMD || settledYMD > endDate)
+                                                dateDuration !== 'all' && endDate && isSettledLater && (
+                                                    settledYMD ? settledYMD > endDate : endDate < todayYMD
+                                                )
                                             );
                                             const paidAmt = isPaidLaterAfterRange ? initPaid : Number(sale.amount_paid || 0);
                                             const dueAmt = isPaidLaterAfterRange ? Math.max(0, netAmt - initPaid) : Number(sale.remaining_balance || 0);

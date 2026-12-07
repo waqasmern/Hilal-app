@@ -808,6 +808,16 @@ export default function POSPage() {
 
     const selectedCustomer = cart.customer;
     const currentDue = partyType === 'customer' ? (selectedCustomer ? parseFloat(selectedCustomer.balance || 0) : 0) : 0;
+    // In Edit Mode, currentDue already includes this invoice's old remaining balance — subtract it so New Running Balance never double-counts
+    const isSameEditingCustomer = Boolean(
+        cart.editingSaleId &&
+        selectedCustomer &&
+        (!cart.originalCustomerId || Number(cart.originalCustomerId) === Number(selectedCustomer.id))
+    );
+    const effectivePrevBalance = isSameEditingCustomer
+        ? (currentDue - (parseFloat(cart.originalRemainingBalance) || 0))
+        : currentDue;
+    const projectedNewBalance = effectivePrevBalance + remainingBalance;
     const isCreditExceeded = false;
 
     const handleOpenPaymentModal = () => {
@@ -828,9 +838,19 @@ export default function POSPage() {
         setPaymentModalOpen(true);
     };
 
+    const minLockedPaid = cart.editingSaleId
+        ? Math.min(netAmount, Math.max(0, parseFloat(cart.originalLaterRecoveries) || 0))
+        : 0;
+
     const handleCashReceivedChange = (val) => {
-        setCashReceived(val);
         const num = parseFloat(val);
+        if (minLockedPaid > 0 && (isNaN(num) || num < minLockedPaid)) {
+            setCashReceived(minLockedPaid.toString());
+            dispatch(setDiscountsAndCharges({ amount_paid: minLockedPaid }));
+            setDirectPaymentToggle(minLockedPaid >= netAmount && netAmount > 0);
+            return;
+        }
+        setCashReceived(val);
         if (isNaN(num) || num <= 0) {
             dispatch(setDiscountsAndCharges({ amount_paid: 0 }));
             setDirectPaymentToggle(false);
@@ -849,8 +869,9 @@ export default function POSPage() {
             dispatch(setDiscountsAndCharges({ amount_paid: netAmount }));
             setCashReceived(netAmount.toString());
         } else {
-            dispatch(setDiscountsAndCharges({ amount_paid: 0 }));
-            setCashReceived('0');
+            const floorPaid = minLockedPaid > 0 ? minLockedPaid : 0;
+            dispatch(setDiscountsAndCharges({ amount_paid: floorPaid }));
+            setCashReceived(floorPaid.toString());
         }
     };
 
@@ -1101,8 +1122,8 @@ export default function POSPage() {
                 amount_paid: cart.amount_paid !== undefined ? cart.amount_paid : netAmount,
                 remaining_balance: remainingBalance
             };
-            targetPrevBal = currentDue;
-            targetNewBal = currentDue + remainingBalance;
+            targetPrevBal = effectivePrevBalance;
+            targetNewBal = projectedNewBalance;
         }
 
         if (!targetSale) return;
@@ -2727,10 +2748,16 @@ export default function POSPage() {
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    onClick={() => handleCashReceivedChange('0')}
-                                                    className={`py-1.5 px-2 rounded-lg text-[10.5px] font-bold transition-all flex items-center justify-center gap-1 cursor-pointer border ${parseFloat(cashReceived) === 0 || cashReceived === '0' || !cashReceived
-                                                        ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                                                        : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100 hover:border-rose-500'
+                                                    disabled={minLockedPaid > 0}
+                                                    onClick={() => handleCashReceivedChange(minLockedPaid > 0 ? minLockedPaid.toString() : '0')}
+                                                    title={minLockedPaid > 0
+                                                        ? `Rs. ${minLockedPaid.toLocaleString()} already collected via Wasooli voucher. Delete voucher in Payments page to reverse it.`
+                                                        : 'Set bill to 0 Paid (All Due)'}
+                                                    className={`py-1.5 px-2 rounded-lg text-[10.5px] font-bold transition-all flex items-center justify-center gap-1 border ${minLockedPaid > 0
+                                                        ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
+                                                        : (parseFloat(cashReceived) === 0 || cashReceived === '0' || !cashReceived
+                                                            ? 'bg-rose-600 text-white border-rose-600 shadow-xs cursor-pointer'
+                                                            : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100 hover:border-rose-500 cursor-pointer')
                                                         }`}
                                                 >
                                                     <span>❌ 0 Paid (All Due)</span>
@@ -2787,13 +2814,13 @@ export default function POSPage() {
                                     {partyType === 'customer' && selectedCustomer && (
                                         <div className="flex justify-between text-[10px] text-gray-500 pt-1 border-t border-gray-200">
                                             <span>New Running Balance:</span>
-                                            <span className={`font-bold font-mono ${(currentDue + remainingBalance) < 0
+                                            <span className={`font-bold font-mono ${projectedNewBalance < 0
                                                 ? 'text-emerald-700'
-                                                : ((currentDue + remainingBalance) > 0 ? 'text-rose-600' : 'text-gray-800')
+                                                : (projectedNewBalance > 0 ? 'text-rose-600' : 'text-gray-800')
                                                 }`}>
-                                                {(currentDue + remainingBalance) < 0
-                                                    ? `Rs. -${Math.abs(currentDue + remainingBalance).toLocaleString()} (Advance)`
-                                                    : `Rs. ${(currentDue + remainingBalance).toLocaleString()}`}
+                                                {projectedNewBalance < 0
+                                                    ? `Rs. -${Math.abs(projectedNewBalance).toLocaleString()} (Advance)`
+                                                    : `Rs. ${projectedNewBalance.toLocaleString()}`}
                                             </span>
                                         </div>
                                     )}
@@ -3031,12 +3058,12 @@ export default function POSPage() {
                                             )}
                                             <div>
                                                 <span className="font-bold text-gray-900">Previous Balance : </span>
-                                                <span className="font-bold text-gray-900 font-sans">Rs. {Number(currentDue).toFixed(2)}</span>
+                                                <span className="font-bold text-gray-900 font-sans">Rs. {Number(effectivePrevBalance).toFixed(2)}</span>
                                             </div>
 
                                             <div className="border-b-2 border-gray-900 pb-0.5 inline-block">
                                                 <span className="font-bold">New Balance: </span>
-                                                <span className="font-bold">Rs. {Number(currentDue + remainingBalance).toFixed(0)}</span>
+                                                <span className="font-bold">Rs. {Number(projectedNewBalance).toFixed(0)}</span>
                                             </div>
                                         </div>
 

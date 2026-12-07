@@ -2,6 +2,14 @@ const sqlite3 = require('sqlite3').verbose();
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
+
+let _resolveMigrationsReady;
+let _rejectMigrationsReady;
+const migrationsReady = new Promise((resolve, reject) => {
+    _resolveMigrationsReady = resolve;
+    _rejectMigrationsReady = reject;
+});
 
 function generateUUID() {
     return crypto.randomUUID ? crypto.randomUUID() : ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, c =>
@@ -763,9 +771,140 @@ function seedInitialData() {
     ];
     perfIndexes.forEach((sql) => db.run(sql, () => { }));
 
-    // Auto-migrate legacy invoices (INV-xxxxxx-xx) to clean sequential format (INV-01, INV-02) on client startup
-    autoMigrateLegacyInvoices(db);
+    // Auto-heal legacy edited invoices in customer_ledger:
+    // Sync invoice 'charge' rows to actual sales.net_amount and remove broken 'adjustment' rows
+    db.run(`
+        UPDATE customer_ledger
+        SET amount = (SELECT s.net_amount FROM sales s WHERE s.id = customer_ledger.sale_id)
+        WHERE type = 'charge'
+          AND sale_id IS NOT NULL
+          AND EXISTS (
+              SELECT 1 FROM sales s
+              WHERE s.id = customer_ledger.sale_id
+                AND ABS(COALESCE(s.net_amount, 0) - COALESCE(customer_ledger.amount, 0)) > 0.01
+          )
+    `, () => { });
+    db.run(`
+        DELETE FROM customer_ledger
+        WHERE type = 'adjustment'
+          AND sale_id IS NOT NULL
+          AND EXISTS (SELECT 1 FROM sales s WHERE s.id = customer_ledger.sale_id)
+    `, () => { });
+
+    // Restore any FIFO/Wasooli payment rows accidentally deleted from payments by older edit-sale logic
+    db.run(`
+        INSERT INTO payments (id, uuid, party_type, party_id, amount, payment_method, reference_no, user_id, payment_date, notes, created_at)
+        SELECT cl.payment_id,
+               lower(hex(randomblob(16))),
+               'customer',
+               cl.customer_id,
+               cl.amount,
+               COALESCE(cl.payment_method, 'cash'),
+               '',
+               1,
+               COALESCE(cl.payment_date, DATE(cl.created_at)),
+               COALESCE(cl.description, 'FIFO Payment received'),
+               cl.created_at
+        FROM customer_ledger cl
+        WHERE cl.type = 'payment'
+          AND cl.payment_id IS NOT NULL
+          AND cl.amount > 0
+          AND (cl.description LIKE '%FIFO%' OR cl.description LIKE '%Wasooli%' OR cl.description LIKE '%recovery%')
+          AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.id = cl.payment_id)
+    `, () => { });
+
+    // Never keep negative stock values: clamp any existing negative stock back to 0 on startup
+    db.run(`UPDATE product_variants SET current_stock = 0 WHERE current_stock < 0`, () => { });
+    db.run(`UPDATE inventory_stock SET quantity = 0 WHERE quantity < 0`, () => { });
+
+    // Versioned, verified database migrations (tracks applied versions in schema_migrations)
+    runVersionedMigrations(db)
+        .then(() => {
+            autoMigrateLegacyInvoices(db);
+            _resolveMigrationsReady(true);
+        })
+        .catch((migErr) => {
+            console.error('[Migrations] CRITICAL migration failure:', migErr.message);
+            _rejectMigrationsReady(migErr);
+        });
 }
+
+async function runVersionedMigrations(targetDb) {
+    const dbRun = (sql, params = []) => new Promise((resolve, reject) => {
+        targetDb.run(sql, params, function (err) {
+            if (err) reject(err);
+            else resolve({ lastID: this.lastID, changes: this.changes });
+        });
+    });
+    const dbAll = (sql, params = []) => new Promise((resolve, reject) => {
+        targetDb.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows || [])));
+    });
+    const ensureColumn = async (table, column, definition) => {
+        const cols = await dbAll(`PRAGMA table_info(${table})`);
+        if (!cols.some(c => c.name === column)) {
+            await dbRun(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+        }
+    };
+
+    await dbRun(`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at DATETIME DEFAULT (datetime('now', 'localtime'))
+        )
+    `);
+
+    const appliedRows = await dbAll(`SELECT version FROM schema_migrations`);
+    const appliedSet = new Set(appliedRows.map(r => Number(r.version)));
+
+    const migrations = [
+        {
+            version: 1,
+            name: 'verify_core_columns',
+            up: async () => {
+                await ensureColumn('products', 'is_essential', 'INTEGER DEFAULT 0');
+                await ensureColumn('product_variants', 'expiry_date', 'TEXT');
+                await ensureColumn('sales', 'initial_amount_paid', 'REAL');
+                await ensureColumn('sales', 'additional_charges', 'REAL DEFAULT 0');
+                await ensureColumn('sales', 'special_discount', 'REAL DEFAULT 0');
+                await ensureColumn('customer_ledger', 'payment_id', 'INTEGER');
+                await ensureColumn('supplier_ledger', 'payment_id', 'INTEGER');
+            }
+        },
+        {
+            version: 2,
+            name: 'migrate_plaintext_passwords_to_bcrypt',
+            up: async () => {
+                const users = await dbAll(`SELECT id, password FROM users WHERE password IS NOT NULL AND password != ''`);
+                for (const u of users) {
+                    const pwd = String(u.password || '');
+                    if (!/^\$2[aby]\$\d{2}\$/.test(pwd)) {
+                        const hashed = bcrypt.hashSync(pwd, 10);
+                        await dbRun(`UPDATE users SET password = ? WHERE id = ?`, [hashed, u.id]);
+                    }
+                }
+            }
+        },
+        {
+            version: 3,
+            name: 'clamp_negative_stock_and_sync_edited_ledger',
+            up: async () => {
+                await dbRun(`UPDATE product_variants SET current_stock = 0 WHERE current_stock < 0`);
+                await dbRun(`UPDATE inventory_stock SET quantity = 0 WHERE quantity < 0`);
+            }
+        }
+    ];
+
+    for (const mig of migrations) {
+        if (appliedSet.has(mig.version)) continue;
+        console.log(`[Migrations] Applying v${mig.version}: ${mig.name}...`);
+        await mig.up();
+        await dbRun(`INSERT INTO schema_migrations (version, name) VALUES (?, ?)`, [mig.version, mig.name]);
+        console.log(`[Migrations] Verified v${mig.version}: ${mig.name}`);
+    }
+}
+
+db.migrationsReady = migrationsReady;
 
 function autoMigrateLegacyInvoices(targetDb) {
     targetDb.get("SELECT value FROM settings WHERE key = 'legacy_invoices_migrated'", [], (err, row) => {

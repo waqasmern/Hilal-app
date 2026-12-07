@@ -20,6 +20,31 @@ export default function LoginPage() {
 
     useEffect(() => {
         setMounted(true);
+
+        // If already logged in with a valid 2-month session token, redirect straight to /pos until user logs out
+        const checkExistingSession = async () => {
+            try {
+                const token = localStorage.getItem('token');
+                const savedUser = localStorage.getItem('user');
+                if (token && token !== 'null' && token !== 'undefined') {
+                    const res = await fetch(apiUrl('/api/auth/me'), {
+                        headers: { Authorization: `Bearer ${token}` }
+                    });
+                    if (res.ok) {
+                        const data = await res.json();
+                        const userObj = data.user || (savedUser ? JSON.parse(savedUser) : null);
+                        if (userObj) dispatch(loginSuccess({ user: userObj, token }));
+                        router.replace('/pos');
+                        return;
+                    } else if (res.status === 401 || res.status === 403) {
+                        localStorage.removeItem('token');
+                        localStorage.removeItem('user');
+                    }
+                }
+            } catch (_) { }
+        };
+        checkExistingSession();
+
         const fetchSettings = async () => {
             try {
                 const res = await fetch(apiUrl('/api/settings'));
@@ -30,7 +55,7 @@ export default function LoginPage() {
             } catch (e) { }
         };
         fetchSettings();
-    }, [dispatch]);
+    }, [dispatch, router]);
 
     const handleSubmit = async (e) => {
         e.preventDefault();

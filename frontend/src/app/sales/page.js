@@ -23,6 +23,7 @@ import {
     IconSpinner,
     IconDotsVertical,
     IconEdit,
+    IconTrash,
     IconWhatsApp,
     IconBank,
     IconShield,
@@ -138,6 +139,33 @@ export default function SalesHistoryPage() {
 
     const printRef = useRef(null);
     const { user } = useSelector(state => state.auth);
+    const isAdmin = user?.role === 'admin';
+    const [deleteSaleTarget, setDeleteSaleTarget] = useState(null);
+    const [deletingSale, setDeletingSale] = useState(false);
+
+    const handleConfirmDeleteSale = async () => {
+        if (!deleteSaleTarget || !isAdmin) return;
+        setDeletingSale(true);
+        try {
+            const token = localStorage.getItem('token');
+            const res = await fetch(apiUrl(`/api/sales/${deleteSaleTarget.id}`), {
+                method: 'DELETE',
+                headers: token ? { Authorization: `Bearer ${token}` } : {}
+            });
+            const data = await res.json();
+            if (res.ok) {
+                setDeleteSaleTarget(null);
+                showAlert('Invoice Deleted', data.message || `Invoice ${deleteSaleTarget.invoice_no} deleted and balances reversed.`, 'success');
+                loadData();
+            } else {
+                showAlert('Delete Failed', data.error || 'Could not delete invoice.', 'error');
+            }
+        } catch (err) {
+            showAlert('Error', err.message, 'error');
+        } finally {
+            setDeletingSale(false);
+        }
+    };
 
     // 3-Dots Action Menu & Admin Edit Sale State
     const [activeMenuId, setActiveMenuId] = useState(null);
@@ -537,8 +565,11 @@ export default function SalesHistoryPage() {
         }
 
         const settledYMD = settledAt ? toYMD(settledAt) : null;
+        const todayYMD = toYMD(new Date());
         const isPaidLaterAfterRange = Boolean(
-            activeFilterEndYMD && isSettledLater && (!settledYMD || settledYMD > activeFilterEndYMD)
+            activeFilterEndYMD && isSettledLater && (
+                settledYMD ? settledYMD > activeFilterEndYMD : activeFilterEndYMD < todayYMD
+            )
         );
 
         let currentStatus = 'PENDING';
@@ -2452,6 +2483,22 @@ export default function SalesHistoryPage() {
                                                                         PIN
                                                                     </span>
                                                                 </button>
+                                                                {isAdmin && (
+                                                                    <>
+                                                                        <div className="my-0.5 border-t border-gray-100" />
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => {
+                                                                                setActiveMenuId(null);
+                                                                                setDeleteSaleTarget(s);
+                                                                            }}
+                                                                            className="w-full text-left px-3 py-2 text-[11px] 2xl:text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-1.5 cursor-pointer transition-colors"
+                                                                        >
+                                                                            <IconTrash className="w-3.5 h-3.5 2xl:w-4 2xl:h-4 text-rose-600" />
+                                                                            <span>Delete Sale</span>
+                                                                        </button>
+                                                                    </>
+                                                                )}
                                                             </div>
                                                         )}
                                                     </div>
@@ -3183,6 +3230,43 @@ export default function SalesHistoryPage() {
                 message={modalAlert.message}
                 onClose={() => setModalAlert(prev => ({ ...prev, isOpen: false }))}
             />
+
+            {/* ADMIN DELETE SALE CONFIRMATION MODAL */}
+            {isAdmin && deleteSaleTarget && (
+                <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[110] p-3">
+                    <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-rose-200 space-y-4">
+                        <div className="flex items-start gap-3">
+                            <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                                <IconTrash className="w-5 h-5" />
+                            </div>
+                            <div>
+                                <h3 className="font-black text-gray-900 text-base">Delete Invoice {deleteSaleTarget.invoice_no}?</h3>
+                                <p className="text-xs text-gray-600 mt-1">
+                                    This will permanently remove <strong>{deleteSaleTarget.invoice_no}</strong> (<strong>Rs. {Number(deleteSaleTarget.net_amount || 0).toLocaleString()}</strong>), restore sold stock to inventory, and reverse the customer&apos;s due balance &amp; ledger entry.
+                                </p>
+                            </div>
+                        </div>
+                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+                            <button
+                                type="button"
+                                onClick={() => setDeleteSaleTarget(null)}
+                                disabled={deletingSale}
+                                className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleConfirmDeleteSale}
+                                disabled={deletingSale}
+                                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-2xs cursor-pointer disabled:opacity-50"
+                            >
+                                {deletingSale ? 'Deleting...' : 'Yes, Delete Invoice'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {/* OFFICIAL CREDIT NOTE MODAL (A4 PDF VIEW, PRINT, WHATSAPP) */}
             <CreditNoteModal

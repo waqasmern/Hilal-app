@@ -114,6 +114,116 @@ export default function CustomersPage() {
     const dispatch = useDispatch();
     const settings = useSelector(state => state.settings);
     const { user } = useSelector(state => state.auth || {});
+    const isAdmin = user?.role === 'admin';
+
+    // Admin-only Invoice Delete & Statement Payment CRUD state
+    const [deleteLedgerSaleTarget, setDeleteLedgerSaleTarget] = useState(null);
+    const [deletingLedgerSale, setDeletingLedgerSale] = useState(false);
+    const [editLedgerPayTarget, setEditLedgerPayTarget] = useState(null);
+    const [editLedgerPayAmount, setEditLedgerPayAmount] = useState('');
+    const [editLedgerPayMethod, setEditLedgerPayMethod] = useState('cash');
+    const [editLedgerPayDate, setEditLedgerPayDate] = useState('');
+    const [editLedgerPayNotes, setEditLedgerPayNotes] = useState('');
+    const [savingLedgerPay, setSavingLedgerPay] = useState(false);
+    const [deleteLedgerPayTarget, setDeleteLedgerPayTarget] = useState(null);
+    const [deletingLedgerPay, setDeletingLedgerPay] = useState(false);
+
+    const handleConfirmDeleteLedgerSale = async () => {
+        if (!deleteLedgerSaleTarget || !isAdmin) return;
+        setDeletingLedgerSale(true);
+        try {
+            const token = localStorage.getItem('token');
+            const res = await fetch(apiUrl(`/api/sales/${deleteLedgerSaleTarget.id}`), {
+                method: 'DELETE',
+                headers: token ? { Authorization: `Bearer ${token}` } : {}
+            });
+            const data = await res.json();
+            if (res.ok) {
+                setDeleteLedgerSaleTarget(null);
+                showAlert(data.message || `Invoice ${deleteLedgerSaleTarget.invoice_no} deleted successfully.`, 'success', 'Invoice Deleted');
+                if (selectedCustomer?.id) await fetchCustomerLedgerData(selectedCustomer.id);
+                await fetchCustomers();
+            } else {
+                showAlert(data.error || 'Failed to delete invoice.', 'error', 'Delete Failed');
+            }
+        } catch (err) {
+            showAlert(err.message, 'error', 'Error');
+        } finally {
+            setDeletingLedgerSale(false);
+        }
+    };
+
+    const handleOpenEditLedgerPayment = (row) => {
+        setEditLedgerPayTarget(row);
+        setEditLedgerPayAmount(String(row.amount || ''));
+        setEditLedgerPayMethod(row.payment_method || 'cash');
+        setEditLedgerPayDate(String(row.payment_date || row.created_at || '').slice(0, 10));
+        setEditLedgerPayNotes(row.description || '');
+    };
+
+    const handleSaveEditLedgerPayment = async (e) => {
+        e.preventDefault();
+        if (!editLedgerPayTarget?.payment_id || !isAdmin) return;
+        const amtNum = parseFloat(editLedgerPayAmount);
+        if (isNaN(amtNum) || amtNum <= 0) {
+            return showAlert('Please enter a valid positive payment amount.', 'warning', 'Invalid Amount');
+        }
+        setSavingLedgerPay(true);
+        try {
+            const token = localStorage.getItem('token');
+            const res = await fetch(apiUrl(`/api/payments/${editLedgerPayTarget.payment_id}`), {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {})
+                },
+                body: JSON.stringify({
+                    amount: amtNum,
+                    payment_method: editLedgerPayMethod,
+                    payment_date: editLedgerPayDate,
+                    notes: editLedgerPayNotes.trim()
+                })
+            });
+            const data = await res.json();
+            if (res.ok) {
+                setEditLedgerPayTarget(null);
+                showAlert('Payment updated and customer balance synchronized.', 'success', 'Payment Updated');
+                if (selectedCustomer?.id) await fetchCustomerLedgerData(selectedCustomer.id);
+                await fetchCustomers();
+            } else {
+                showAlert(data.error || 'Failed to update payment.', 'error', 'Update Failed');
+            }
+        } catch (err) {
+            showAlert(err.message, 'error', 'Error');
+        } finally {
+            setSavingLedgerPay(false);
+        }
+    };
+
+    const handleConfirmDeleteLedgerPayment = async () => {
+        if (!deleteLedgerPayTarget?.payment_id || !isAdmin) return;
+        setDeletingLedgerPay(true);
+        try {
+            const token = localStorage.getItem('token');
+            const res = await fetch(apiUrl(`/api/payments/${deleteLedgerPayTarget.payment_id}`), {
+                method: 'DELETE',
+                headers: token ? { Authorization: `Bearer ${token}` } : {}
+            });
+            const data = await res.json();
+            if (res.ok) {
+                setDeleteLedgerPayTarget(null);
+                showAlert('Payment deleted and customer balance/invoices reversed.', 'success', 'Payment Deleted');
+                if (selectedCustomer?.id) await fetchCustomerLedgerData(selectedCustomer.id);
+                await fetchCustomers();
+            } else {
+                showAlert(data.error || 'Failed to delete payment.', 'error', 'Delete Failed');
+            }
+        } catch (err) {
+            showAlert(err.message, 'error', 'Error');
+        } finally {
+            setDeletingLedgerPay(false);
+        }
+    };
 
     const defaultBankAccounts = [
         {
@@ -3329,7 +3439,45 @@ export default function CustomersPage() {
                                                                             ) : '-'}
                                                                         </td>
                                                                         <td className="p-3 text-right font-black text-gray-900 font-mono text-sm">
-                                                                            Rs. {Number(row.running_balance || 0).toLocaleString()}
+                                                                            <div className="inline-flex items-center justify-end gap-1.5">
+                                                                                <span>Rs. {Number(row.running_balance || 0).toLocaleString()}</span>
+                                                                                {isAdmin && row.type === 'payment' && row.payment_id && (
+                                                                                    <div className="relative group/stmtpay inline-block print:hidden">
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            className="p-1 rounded-md text-gray-400 hover:text-gray-800 hover:bg-gray-100 transition-colors cursor-pointer flex items-center justify-center"
+                                                                                            title="Hover for Edit / Delete Payment"
+                                                                                        >
+                                                                                            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
+                                                                                                <circle cx="12" cy="5" r="2" />
+                                                                                                <circle cx="12" cy="12" r="2" />
+                                                                                                <circle cx="12" cy="19" r="2" />
+                                                                                            </svg>
+                                                                                        </button>
+                                                                                        <div className="invisible opacity-0 group-hover/stmtpay:visible group-hover/stmtpay:opacity-100 focus-within:visible focus-within:opacity-100 transition-all duration-150 absolute right-0 top-full pt-1 z-40 min-w-[140px]">
+                                                                                            <div className="bg-white rounded-xl border border-gray-200 shadow-lg py-1 text-left font-sans">
+                                                                                                <button
+                                                                                                    type="button"
+                                                                                                    onClick={() => handleOpenEditLedgerPayment(row)}
+                                                                                                    className="w-full px-3 py-1.5 text-xs font-bold text-gray-700 hover:bg-blue-50 hover:text-[#0B3B7B] flex items-center gap-2 cursor-pointer"
+                                                                                                >
+                                                                                                    <IconEdit className="w-3.5 h-3.5 text-[#0B3B7B]" />
+                                                                                                    <span>Edit Payment</span>
+                                                                                                </button>
+                                                                                                <div className="my-0.5 border-t border-gray-100" />
+                                                                                                <button
+                                                                                                    type="button"
+                                                                                                    onClick={() => setDeleteLedgerPayTarget(row)}
+                                                                                                    className="w-full px-3 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                                                                                                >
+                                                                                                    <IconTrash className="w-3.5 h-3.5 text-rose-600" />
+                                                                                                    <span>Delete Payment</span>
+                                                                                                </button>
+                                                                                            </div>
+                                                                                        </div>
+                                                                                    </div>
+                                                                                )}
+                                                                            </div>
                                                                         </td>
                                                                     </tr>
                                                                 ))
@@ -3474,6 +3622,34 @@ export default function CustomersPage() {
                                                                             <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded text-[10px] font-bold">
                                                                                 Paid
                                                                             </span>
+                                                                        )}
+
+                                                                        {isAdmin && (
+                                                                            <div className="relative group/invdel inline-block">
+                                                                                <button
+                                                                                    type="button"
+                                                                                    className="p-1 rounded-lg border border-gray-200 bg-gray-50 hover:bg-gray-200 text-gray-500 hover:text-gray-900 transition-all cursor-pointer flex items-center justify-center"
+                                                                                    title="Admin Options"
+                                                                                >
+                                                                                    <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
+                                                                                        <circle cx="12" cy="5" r="2" />
+                                                                                        <circle cx="12" cy="12" r="2" />
+                                                                                        <circle cx="12" cy="19" r="2" />
+                                                                                    </svg>
+                                                                                </button>
+                                                                                <div className="invisible opacity-0 group-hover/invdel:visible group-hover/invdel:opacity-100 focus-within:visible focus-within:opacity-100 transition-all duration-150 absolute right-0 top-full pt-1 z-40 min-w-[135px]">
+                                                                                    <div className="bg-white rounded-xl border border-gray-200 shadow-lg py-1 text-left">
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            onClick={() => setDeleteLedgerSaleTarget(sale)}
+                                                                                            className="w-full px-3 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                                                                                        >
+                                                                                            <IconTrash className="w-3.5 h-3.5 text-rose-600" />
+                                                                                            <span>Delete Bill</span>
+                                                                                        </button>
+                                                                                    </div>
+                                                                                </div>
+                                                                            </div>
                                                                         )}
                                                                     </div>
                                                                 </td>
@@ -4870,6 +5046,166 @@ export default function CustomersPage() {
                     returnId={selectedReturnIdForCreditNote}
                     settings={settings}
                 />
+
+                {/* ADMIN: DELETE INVOICE FROM CUSTOMER LEDGER MODAL */}
+                {isAdmin && deleteLedgerSaleTarget && (
+                    <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[130] p-3">
+                        <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-rose-200 space-y-4">
+                            <div className="flex items-start gap-3">
+                                <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                                    <IconTrash className="w-5 h-5" />
+                                </div>
+                                <div>
+                                    <h3 className="font-black text-gray-900 text-base">Delete Invoice {deleteLedgerSaleTarget.invoice_no}?</h3>
+                                    <p className="text-xs text-gray-600 mt-1">
+                                        Deleting <strong>{deleteLedgerSaleTarget.invoice_no}</strong> (<strong>Rs. {Number(deleteLedgerSaleTarget.net_amount || 0).toLocaleString()}</strong>) will restore sold stock and reverse this customer&apos;s due balance &amp; ledger entry.
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+                                <button
+                                    type="button"
+                                    onClick={() => setDeleteLedgerSaleTarget(null)}
+                                    disabled={deletingLedgerSale}
+                                    className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleConfirmDeleteLedgerSale}
+                                    disabled={deletingLedgerSale}
+                                    className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-2xs cursor-pointer disabled:opacity-50"
+                                >
+                                    {deletingLedgerSale ? 'Deleting...' : 'Yes, Delete Bill'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
+
+                {/* ADMIN: EDIT STATEMENT PAYMENT MODAL */}
+                {isAdmin && editLedgerPayTarget && (
+                    <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[130] p-3">
+                        <form onSubmit={handleSaveEditLedgerPayment} className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-gray-200 space-y-4">
+                            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+                                <h3 className="font-black text-gray-900 text-base flex items-center gap-2">
+                                    <IconEdit className="w-4 h-4 text-[#0B3B7B]" />
+                                    <span>Edit Statement Payment</span>
+                                </h3>
+                                <button
+                                    type="button"
+                                    onClick={() => setEditLedgerPayTarget(null)}
+                                    className="p-1 text-gray-400 hover:text-gray-700 rounded-lg hover:bg-gray-100 cursor-pointer"
+                                >
+                                    <IconClose className="w-4 h-4" />
+                                </button>
+                            </div>
+                            <div className="space-y-3 text-xs">
+                                <div>
+                                    <label className="block font-bold text-gray-700 mb-1">Amount (PKR)</label>
+                                    <input
+                                        type="number"
+                                        step="any"
+                                        min="1"
+                                        required
+                                        value={editLedgerPayAmount}
+                                        onChange={(e) => setEditLedgerPayAmount(e.target.value)}
+                                        className="w-full px-3 py-2 border border-gray-300 rounded-xl font-mono font-bold text-sm text-gray-900 focus:border-[#0B3B7B] outline-none"
+                                    />
+                                </div>
+                                <div className="grid grid-cols-2 gap-2.5">
+                                    <div>
+                                        <label className="block font-bold text-gray-700 mb-1">Method</label>
+                                        <select
+                                            value={editLedgerPayMethod}
+                                            onChange={(e) => setEditLedgerPayMethod(e.target.value)}
+                                            className="w-full px-3 py-2 border border-gray-300 rounded-xl font-bold text-gray-800 bg-white focus:border-[#0B3B7B] outline-none"
+                                        >
+                                            <option value="cash">Cash</option>
+                                            <option value="bank">Bank Transfer</option>
+                                            <option value="easypaisa">Easypaisa</option>
+                                            <option value="jazzcash">JazzCash</option>
+                                            <option value="cheque">Cheque</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="block font-bold text-gray-700 mb-1">Date</label>
+                                        <input
+                                            type="date"
+                                            value={editLedgerPayDate}
+                                            onChange={(e) => setEditLedgerPayDate(e.target.value)}
+                                            className="w-full px-3 py-2 border border-gray-300 rounded-xl font-mono font-bold text-gray-800 focus:border-[#0B3B7B] outline-none"
+                                        />
+                                    </div>
+                                </div>
+                                <div>
+                                    <label className="block font-bold text-gray-700 mb-1">Notes</label>
+                                    <input
+                                        type="text"
+                                        value={editLedgerPayNotes}
+                                        onChange={(e) => setEditLedgerPayNotes(e.target.value)}
+                                        className="w-full px-3 py-2 border border-gray-300 rounded-xl text-gray-800 focus:border-[#0B3B7B] outline-none"
+                                    />
+                                </div>
+                            </div>
+                            <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+                                <button
+                                    type="button"
+                                    onClick={() => setEditLedgerPayTarget(null)}
+                                    disabled={savingLedgerPay}
+                                    className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingLedgerPay}
+                                    className="px-4 py-2 rounded-xl bg-[#0B3B7B] hover:bg-[#072B5C] text-white text-xs font-bold shadow-2xs cursor-pointer disabled:opacity-50"
+                                >
+                                    {savingLedgerPay ? 'Saving...' : 'Save Payment'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                )}
+
+                {/* ADMIN: DELETE STATEMENT PAYMENT MODAL */}
+                {isAdmin && deleteLedgerPayTarget && (
+                    <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[130] p-3">
+                        <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-rose-200 space-y-4">
+                            <div className="flex items-start gap-3">
+                                <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                                    <IconTrash className="w-5 h-5" />
+                                </div>
+                                <div>
+                                    <h3 className="font-black text-gray-900 text-base">Delete Payment Entry?</h3>
+                                    <p className="text-xs text-gray-600 mt-1">
+                                        Deleting <strong>Rs. {Number(deleteLedgerPayTarget.amount || 0).toLocaleString()}</strong> will reverse this customer&apos;s balance and linked invoice payment status.
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+                                <button
+                                    type="button"
+                                    onClick={() => setDeleteLedgerPayTarget(null)}
+                                    disabled={deletingLedgerPay}
+                                    className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleConfirmDeleteLedgerPayment}
+                                    disabled={deletingLedgerPay}
+                                    className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-2xs cursor-pointer disabled:opacity-50"
+                                >
+                                    {deletingLedgerPay ? 'Deleting...' : 'Yes, Delete Payment'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
             </div>
         );
     }

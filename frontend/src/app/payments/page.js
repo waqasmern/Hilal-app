@@ -22,7 +22,9 @@ import {
     IconChevronDoubleLeft,
     IconChevronDoubleRight,
     IconCashRegister,
-    IconEye
+    IconEye,
+    IconEdit,
+    IconTrash
 } from '../components/Icons';
 
 function getPageNumbers(current, total) {
@@ -118,6 +120,179 @@ export default function PaymentsPage() {
     const [paymentMethod, setPaymentMethod] = useState('cash');
     const [paymentDate, setPaymentDate] = useState(getTodayString());
     const [referenceNo, setReferenceNo] = useState('');
+    const [partySearch, setPartySearch] = useState('');
+    const [partyDropdownOpen, setPartyDropdownOpen] = useState(false);
+
+    const filteredPartyOptions = useMemo(() => {
+        const source = partyType === 'customer' ? customers : suppliers;
+        const q = partySearch.trim().toLowerCase();
+        if (!q) return source;
+        return source.filter((item) => {
+            const name = String(item.name || '').toLowerCase();
+            const biz = String(item.business_name || item.company_name || '').toLowerCase();
+            const phone = String(item.phone || item.mobile || '').toLowerCase();
+            return name.includes(q) || biz.includes(q) || phone.includes(q);
+        });
+    }, [partyType, customers, suppliers, partySearch]);
+
+    // Admin Edit & Delete Payment Modal State
+    const isAdmin = user?.role === 'admin';
+    const [editModalOpen, setEditModalOpen] = useState(false);
+    const [editingPayment, setEditingPayment] = useState(null);
+    const [editAmount, setEditAmount] = useState('');
+    const [editMethod, setEditMethod] = useState('cash');
+    const [editDate, setEditDate] = useState(getTodayString());
+    const [editRef, setEditRef] = useState('');
+    const [editNotes, setEditNotes] = useState('');
+    const [editSubmitting, setEditSubmitting] = useState(false);
+    const [deleteTarget, setDeleteTarget] = useState(null);
+    const [deletingPayment, setDeletingPayment] = useState(false);
+    // Walk-in payment deletion requires creating or linking a customer ledger account
+    const [walkinLinkMode, setWalkinLinkMode] = useState('new'); // 'new' | 'existing'
+    const [walkinExistingCustomerId, setWalkinExistingCustomerId] = useState('');
+    const [walkinNewName, setWalkinNewName] = useState('');
+    const [walkinNewBusiness, setWalkinNewBusiness] = useState('');
+    const [walkinNewPhone, setWalkinNewPhone] = useState('');
+    const [walkinNewAddress, setWalkinNewAddress] = useState('Timergara');
+
+    const isWalkinDeleteTarget = Boolean(
+        deleteTarget &&
+        deleteTarget.party_type === 'customer' &&
+        (!deleteTarget.party_id || Number(deleteTarget.party_id) === 0)
+    );
+
+    const handleOpenDeletePayment = (p) => {
+        setDeleteTarget(p);
+        setWalkinLinkMode('new');
+        setWalkinExistingCustomerId('');
+        // Pre-fill from Walk-in notes if present, e.g. "Walk-in: Ali (03001234567)"
+        let preName = '';
+        let prePhone = '';
+        const notesStr = String(p.notes || '');
+        const m = notesStr.match(/Walk-in:\s*([^(\n\r]+?)(?:\s*\(([^)]+)\))?(?:\s|$)/i);
+        if (m) {
+            preName = (m[1] || '').trim();
+            prePhone = (m[2] || '').trim();
+        }
+        setWalkinNewName(preName);
+        setWalkinNewBusiness('');
+        setWalkinNewPhone(prePhone);
+        setWalkinNewAddress('Timergara');
+    };
+
+    const handleOpenEditPayment = (p) => {
+        setEditingPayment(p);
+        setEditAmount(String(p.amount || ''));
+        setEditMethod(p.payment_method || 'cash');
+        setEditDate(p.payment_date || (p.created_at ? p.created_at.split(' ')[0] : getTodayString()));
+        setEditRef(p.reference_no || '');
+        setEditNotes(p.notes || '');
+        setEditModalOpen(true);
+    };
+
+    const handleSaveEditPayment = async (e) => {
+        e.preventDefault();
+        if (!editingPayment || !isAdmin) return;
+        const amtNum = parseFloat(editAmount);
+        if (isNaN(amtNum) || amtNum <= 0) {
+            return showAlert('Invalid Amount', 'Please enter a valid positive payment amount.', 'warning');
+        }
+        setEditSubmitting(true);
+        try {
+            const token = localStorage.getItem('token');
+            const res = await fetch(apiUrl(`/api/payments/${editingPayment.id}`), {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {})
+                },
+                body: JSON.stringify({
+                    amount: amtNum,
+                    payment_method: editMethod,
+                    payment_date: editDate,
+                    reference_no: editRef.trim(),
+                    notes: editNotes.trim()
+                })
+            });
+            const data = await res.json();
+            if (res.ok) {
+                setEditModalOpen(false);
+                setEditingPayment(null);
+                showAlert('Payment Updated', 'Payment voucher updated and balances synchronized.', 'success');
+                fetchPayments();
+                fetchCustomers();
+                fetchSuppliers();
+            } else {
+                showAlert('Update Failed', data.error || 'Could not update payment.', 'error');
+            }
+        } catch (err) {
+            showAlert('Error', err.message, 'error');
+        } finally {
+            setEditSubmitting(false);
+        }
+    };
+
+    const handleConfirmDeletePayment = async () => {
+        if (!deleteTarget || !isAdmin) return;
+
+        let reqBody = {};
+        if (isWalkinDeleteTarget) {
+            if (walkinLinkMode === 'existing') {
+                if (!walkinExistingCustomerId) {
+                    return showAlert('Customer Required', 'Please select an existing customer account to link this unpaid bill.', 'warning');
+                }
+                reqBody = { customer_id: parseInt(walkinExistingCustomerId, 10) };
+            } else {
+                if (!walkinNewName.trim()) {
+                    return showAlert('Customer Name Required', 'Please enter Customer Name to create a ledger account before deleting this walk-in payment.', 'warning');
+                }
+                if (!walkinNewPhone.trim()) {
+                    return showAlert('Phone Required', 'Please enter Customer Phone Number for the new ledger account.', 'warning');
+                }
+                reqBody = {
+                    new_customer: {
+                        name: walkinNewName.trim(),
+                        business_name: walkinNewBusiness.trim() || walkinNewName.trim(),
+                        phone: walkinNewPhone.trim(),
+                        address: walkinNewAddress.trim() || 'Timergara'
+                    }
+                };
+            }
+        }
+
+        setDeletingPayment(true);
+        try {
+            const token = localStorage.getItem('token');
+            const res = await fetch(apiUrl(`/api/payments/${deleteTarget.id}`), {
+                method: 'DELETE',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {})
+                },
+                body: JSON.stringify(reqBody)
+            });
+            const data = await res.json();
+            if (res.ok) {
+                setDeleteTarget(null);
+                showAlert(
+                    'Payment Deleted',
+                    isWalkinDeleteTarget
+                        ? 'Walk-in payment deleted, bill marked pending/partial, and customer ledger created!'
+                        : 'Payment voucher deleted and customer/supplier balances reversed.',
+                    'success'
+                );
+                fetchPayments();
+                fetchCustomers();
+                fetchSuppliers();
+            } else {
+                showAlert('Delete Failed', data.message || data.error || 'Could not delete payment.', 'error');
+            }
+        } catch (err) {
+            showAlert('Error', err.message, 'error');
+        } finally {
+            setDeletingPayment(false);
+        }
+    };
     const [notes, setNotes] = useState('');
     const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -783,8 +958,8 @@ export default function PaymentsPage() {
             </div>
 
             {/* DATA TABLE (Server-Side Paginated) */}
-            <div className="bg-white rounded-2xl border border-gray-200 shadow-2xs overflow-hidden">
-                <div className="overflow-x-auto">
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-2xs overflow-visible">
+                <div className="overflow-x-auto overflow-y-visible">
                     <table className="w-full text-left text-xs border-collapse">
                         <thead>
                             <tr className="bg-gray-50/80 border-b border-gray-200 text-gray-500 font-bold uppercase tracking-wider text-[9.5px]">
@@ -907,7 +1082,7 @@ export default function PaymentsPage() {
                                                 </span>
                                             </td>
 
-                                            {/* Action Buttons */}
+                                            {/* Action Buttons + Hover 3-Dot Admin CRUD Menu */}
                                             <td className="p-3 text-center">
                                                 <div className="flex items-center justify-center gap-1.5">
                                                     <button
@@ -931,6 +1106,43 @@ export default function PaymentsPage() {
                                                         >
                                                             <IconWhatsApp className="w-3.5 h-3.5 text-emerald-600" />
                                                         </button>
+                                                    )}
+                                                    {isAdmin && (
+                                                        <div className="relative group/menu inline-block">
+                                                            <button
+                                                                type="button"
+                                                                className="p-1.5 rounded-lg border border-gray-200 bg-gray-50 hover:bg-gray-200 text-gray-600 hover:text-gray-900 transition-all cursor-pointer shadow-2xs flex items-center justify-center"
+                                                                title="Hover for Edit / Delete"
+                                                                aria-label="Payment actions"
+                                                            >
+                                                                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
+                                                                    <circle cx="12" cy="5" r="2" />
+                                                                    <circle cx="12" cy="12" r="2" />
+                                                                    <circle cx="12" cy="19" r="2" />
+                                                                </svg>
+                                                            </button>
+                                                            <div className="invisible opacity-0 group-hover/menu:visible group-hover/menu:opacity-100 focus-within:visible focus-within:opacity-100 transition-all duration-150 absolute right-0 top-full pt-1 z-40 min-w-[145px]">
+                                                                <div className="bg-white rounded-xl border border-gray-200 shadow-lg py-1 text-left">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleOpenEditPayment(p)}
+                                                                        className="w-full px-3 py-2 text-xs font-bold text-gray-700 hover:bg-blue-50 hover:text-[#0B3B7B] flex items-center gap-2 cursor-pointer transition-colors"
+                                                                    >
+                                                                        <IconEdit className="w-3.5 h-3.5 text-[#0B3B7B]" />
+                                                                        <span>Edit Payment</span>
+                                                                    </button>
+                                                                    <div className="my-0.5 border-t border-gray-100" />
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleOpenDeletePayment(p)}
+                                                                        className="w-full px-3 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer transition-colors"
+                                                                    >
+                                                                        <IconTrash className="w-3.5 h-3.5 text-rose-600" />
+                                                                        <span>Delete Payment</span>
+                                                                    </button>
+                                                                </div>
+                                                            </div>
+                                                        </div>
                                                     )}
                                                 </div>
                                             </td>
@@ -1067,6 +1279,8 @@ export default function PaymentsPage() {
                                     onClick={() => {
                                         setPartyType('customer');
                                         setPartyId(customers[0]?.id || '');
+                                        setPartySearch('');
+                                        setPartyDropdownOpen(false);
                                     }}
                                     className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${partyType === 'customer'
                                         ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
@@ -1080,6 +1294,8 @@ export default function PaymentsPage() {
                                     onClick={() => {
                                         setPartyType('supplier');
                                         setPartyId(suppliers[0]?.id || '');
+                                        setPartySearch('');
+                                        setPartyDropdownOpen(false);
                                     }}
                                     className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${partyType === 'supplier'
                                         ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
@@ -1091,31 +1307,82 @@ export default function PaymentsPage() {
                             </div>
                         </div>
 
-                        {/* Select Party */}
-                        <div>
+                        {/* Select Party (Searchable Combobox) */}
+                        <div className="relative">
                             <label className="block text-[11px] font-bold text-gray-500 uppercase tracking-wider mb-1.5">
                                 Select {partyType === 'customer' ? 'Customer' : 'Supplier'}
                             </label>
-                            <select
-                                value={partyId}
-                                onChange={(e) => setPartyId(e.target.value)}
-                                className="w-full p-2.5 border border-gray-300 rounded-xl font-bold text-xs bg-white focus:outline-none focus:border-[#0B3B7B] cursor-pointer"
-                                required
-                            >
-                                {partyType === 'customer' ? (
-                                    customers.map((c, idx) => (
-                                        <option key={`pay-cust-${c.id ?? idx}-${idx}`} value={c.id}>
-                                            {c.name} {c.business_name ? `(${c.business_name})` : ''} — Due: Rs. {Number(c.balance || 0).toLocaleString()}
-                                        </option>
-                                    ))
-                                ) : (
-                                    suppliers.map((s, idx) => (
-                                        <option key={`pay-supp-${s.id ?? idx}-${idx}`} value={s.id}>
-                                            {s.name} {s.company_name ? `(${s.company_name})` : ''} — Payable: Rs. {Number(s.balance || 0).toLocaleString()}
-                                        </option>
-                                    ))
+                            <div className="relative">
+                                <IconSearch className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                <input
+                                    type="text"
+                                    value={partyDropdownOpen ? partySearch : (selectedParty ? `${selectedParty.name}${selectedParty.business_name || selectedParty.company_name ? ` (${selectedParty.business_name || selectedParty.company_name})` : ''} — ${partyType === 'customer' ? 'Due' : 'Payable'}: Rs. ${Number(selectedParty.balance || 0).toLocaleString()}` : partySearch)}
+                                    onFocus={() => {
+                                        setPartySearch('');
+                                        setPartyDropdownOpen(true);
+                                    }}
+                                    onChange={(e) => {
+                                        setPartySearch(e.target.value);
+                                        setPartyDropdownOpen(true);
+                                    }}
+                                    onBlur={() => setTimeout(() => setPartyDropdownOpen(false), 160)}
+                                    placeholder={`Search ${partyType === 'customer' ? 'customer' : 'supplier'} by name, shop, or phone...`}
+                                    className="w-full pl-9 pr-8 py-2.5 border border-gray-300 rounded-xl font-bold text-xs bg-white text-gray-900 focus:outline-none focus:border-[#0B3B7B] focus:ring-2 focus:ring-[#0B3B7B]/15"
+                                />
+                                {(partySearch || partyDropdownOpen) && (
+                                    <button
+                                        type="button"
+                                        onMouseDown={(e) => {
+                                            e.preventDefault();
+                                            setPartySearch('');
+                                            setPartyDropdownOpen(false);
+                                        }}
+                                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 text-xs font-bold px-1 cursor-pointer"
+                                        title="Close search"
+                                    >
+                                        ✕
+                                    </button>
                                 )}
-                            </select>
+                            </div>
+                            {partyDropdownOpen && (
+                                <div className="absolute left-0 right-0 mt-1 bg-white border border-gray-200 rounded-xl shadow-xl z-50 max-h-56 overflow-y-auto divide-y divide-gray-100">
+                                    {filteredPartyOptions.length === 0 ? (
+                                        <div className="p-3 text-center text-xs text-gray-400 font-medium">
+                                            No matching {partyType === 'customer' ? 'customers' : 'suppliers'} found.
+                                        </div>
+                                    ) : (
+                                        filteredPartyOptions.map((item, idx) => {
+                                            const isSelected = String(item.id) === String(partyId);
+                                            const bal = Number(item.balance || 0);
+                                            const biz = item.business_name || item.company_name || '';
+                                            const ph = item.phone || item.mobile || '';
+                                            return (
+                                                <button
+                                                    key={`pay-opt-${item.id ?? idx}-${idx}`}
+                                                    type="button"
+                                                    onMouseDown={(e) => {
+                                                        e.preventDefault();
+                                                        setPartyId(String(item.id));
+                                                        setPartySearch('');
+                                                        setPartyDropdownOpen(false);
+                                                    }}
+                                                    className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${isSelected ? 'bg-blue-50 text-[#0B3B7B]' : 'hover:bg-slate-50 text-gray-800'}`}
+                                                >
+                                                    <div className="min-w-0">
+                                                        <div className="font-bold truncate">
+                                                            {item.name}{biz ? <span className="text-gray-500 font-medium"> ({biz})</span> : null}
+                                                        </div>
+                                                        {ph && <div className="text-[10px] text-gray-400 font-mono">{ph}</div>}
+                                                    </div>
+                                                    <span className={`font-mono font-extrabold text-[11px] whitespace-nowrap shrink-0 ${bal > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+                                                        {partyType === 'customer' ? 'Due' : 'Payable'}: Rs. {bal.toLocaleString()}
+                                                    </span>
+                                                </button>
+                                            );
+                                        })
+                                    )}
+                                </div>
+                            )}
                         </div>
 
                         {/* Live Balance Card */}
@@ -1435,6 +1702,242 @@ export default function PaymentsPage() {
                                     <span>Print Thermal (80mm)</span>
                                 </button>
                             </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* ADMIN EDIT PAYMENT MODAL */}
+            {isAdmin && editModalOpen && editingPayment && (
+                <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[110] p-3">
+                    <form onSubmit={handleSaveEditPayment} className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-gray-200 space-y-4">
+                        <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+                            <div>
+                                <h3 className="font-black text-gray-900 text-base flex items-center gap-2">
+                                    <IconEdit className="w-4 h-4 text-[#0B3B7B]" />
+                                    <span>Edit Payment Voucher</span>
+                                </h3>
+                                <p className="text-[11px] text-gray-500 mt-0.5">
+                                    {editingPayment.party_name || `Party #${editingPayment.party_id}`} • {editingPayment.party_type}
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setEditModalOpen(false)}
+                                className="p-1 text-gray-400 hover:text-gray-700 rounded-lg hover:bg-gray-100 cursor-pointer"
+                            >
+                                <IconClose className="w-4 h-4" />
+                            </button>
+                        </div>
+
+                        <div className="space-y-3 text-xs">
+                            <div>
+                                <label className="block font-bold text-gray-700 mb-1">Amount (PKR)</label>
+                                <input
+                                    type="number"
+                                    step="any"
+                                    min="1"
+                                    required
+                                    value={editAmount}
+                                    onChange={(e) => setEditAmount(e.target.value)}
+                                    className="w-full px-3 py-2 border border-gray-300 rounded-xl font-mono font-bold text-sm text-gray-900 focus:border-[#0B3B7B] outline-none"
+                                />
+                            </div>
+                            <div className="grid grid-cols-2 gap-3">
+                                <div>
+                                    <label className="block font-bold text-gray-700 mb-1">Method</label>
+                                    <select
+                                        value={editMethod}
+                                        onChange={(e) => setEditMethod(e.target.value)}
+                                        className="w-full px-3 py-2 border border-gray-300 rounded-xl font-bold text-gray-800 bg-white focus:border-[#0B3B7B] outline-none"
+                                    >
+                                        <option value="cash">Cash</option>
+                                        <option value="bank">Bank Transfer</option>
+                                        <option value="easypaisa">Easypaisa</option>
+                                        <option value="jazzcash">JazzCash</option>
+                                        <option value="cheque">Cheque</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block font-bold text-gray-700 mb-1">Payment Date</label>
+                                    <input
+                                        type="date"
+                                        value={editDate}
+                                        onChange={(e) => setEditDate(e.target.value)}
+                                        className="w-full px-3 py-2 border border-gray-300 rounded-xl font-mono font-bold text-gray-800 focus:border-[#0B3B7B] outline-none"
+                                    />
+                                </div>
+                            </div>
+                            <div>
+                                <label className="block font-bold text-gray-700 mb-1">Reference / TRX #</label>
+                                <input
+                                    type="text"
+                                    value={editRef}
+                                    onChange={(e) => setEditRef(e.target.value)}
+                                    className="w-full px-3 py-2 border border-gray-300 rounded-xl font-mono text-gray-800 focus:border-[#0B3B7B] outline-none"
+                                    placeholder="Invoice # or TRX reference"
+                                />
+                            </div>
+                            <div>
+                                <label className="block font-bold text-gray-700 mb-1">Notes</label>
+                                <textarea
+                                    rows={2}
+                                    value={editNotes}
+                                    onChange={(e) => setEditNotes(e.target.value)}
+                                    className="w-full px-3 py-2 border border-gray-300 rounded-xl text-gray-800 focus:border-[#0B3B7B] outline-none"
+                                    placeholder="Payment notes..."
+                                />
+                            </div>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+                            <button
+                                type="button"
+                                onClick={() => setEditModalOpen(false)}
+                                disabled={editSubmitting}
+                                className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={editSubmitting}
+                                className="px-5 py-2 rounded-xl bg-[#0B3B7B] hover:bg-[#072B5C] text-white text-xs font-bold shadow-2xs cursor-pointer disabled:opacity-50"
+                            >
+                                {editSubmitting ? 'Saving...' : 'Save Changes'}
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            )}
+
+            {/* ADMIN DELETE CONFIRMATION MODAL (Requires Customer Ledger for Walk-in Payments) */}
+            {isAdmin && deleteTarget && (
+                <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[110] p-3 overflow-y-auto">
+                    <div className={`bg-white rounded-2xl ${isWalkinDeleteTarget ? 'max-w-md' : 'max-w-sm'} w-full p-5 shadow-2xl border border-rose-200 space-y-4`}>
+                        <div className="flex items-start gap-3">
+                            <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                                <IconTrash className="w-5 h-5" />
+                            </div>
+                            <div>
+                                <h3 className="font-black text-gray-900 text-base">
+                                    {isWalkinDeleteTarget ? 'Create Customer Ledger & Delete Payment' : 'Delete Payment Voucher?'}
+                                </h3>
+                                <p className="text-xs text-gray-600 mt-1">
+                                    {isWalkinDeleteTarget ? (
+                                        <>
+                                            Deleting walk-in payment of <strong>Rs. {Number(deleteTarget.amount || 0).toLocaleString()}</strong> will make the bill <strong>Pending / Partial</strong>. Create or select a customer ledger account to track this due balance:
+                                        </>
+                                    ) : (
+                                        <>
+                                            Deleting <strong>Rs. {Number(deleteTarget.amount || 0).toLocaleString()}</strong> for <strong>{deleteTarget.party_name || `Party #${deleteTarget.party_id}`}</strong> will automatically reverse their due balance, ledger entry, and linked invoice status.
+                                        </>
+                                    )}
+                                </p>
+                            </div>
+                        </div>
+
+                        {isWalkinDeleteTarget && (
+                            <div className="space-y-3 bg-slate-50 border border-gray-200 rounded-xl p-3 text-xs">
+                                <div className="grid grid-cols-2 gap-1.5 bg-white p-1 rounded-lg border border-gray-200">
+                                    <button
+                                        type="button"
+                                        onClick={() => setWalkinLinkMode('new')}
+                                        className={`py-1.5 rounded-md font-bold text-[11px] cursor-pointer transition-all ${walkinLinkMode === 'new' ? 'bg-[#0B3B7B] text-white shadow-2xs' : 'text-gray-600 hover:bg-gray-100'}`}
+                                    >
+                                        + New Customer Ledger
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setWalkinLinkMode('existing')}
+                                        className={`py-1.5 rounded-md font-bold text-[11px] cursor-pointer transition-all ${walkinLinkMode === 'existing' ? 'bg-[#0B3B7B] text-white shadow-2xs' : 'text-gray-600 hover:bg-gray-100'}`}
+                                    >
+                                        Existing Customer
+                                    </button>
+                                </div>
+
+                                {walkinLinkMode === 'new' ? (
+                                    <div className="space-y-2.5">
+                                        <div>
+                                            <label className="block font-bold text-gray-700 mb-1">Customer Name <span className="text-rose-600">*</span></label>
+                                            <input
+                                                type="text"
+                                                value={walkinNewName}
+                                                onChange={(e) => setWalkinNewName(e.target.value)}
+                                                placeholder="e.g. Ali Khan"
+                                                className="w-full px-3 py-1.5 border border-gray-300 rounded-lg bg-white text-gray-900 font-semibold focus:border-[#0B3B7B] outline-none"
+                                            />
+                                        </div>
+                                        <div className="grid grid-cols-2 gap-2">
+                                            <div>
+                                                <label className="block font-bold text-gray-700 mb-1">Phone Number <span className="text-rose-600">*</span></label>
+                                                <input
+                                                    type="text"
+                                                    value={walkinNewPhone}
+                                                    onChange={(e) => setWalkinNewPhone(e.target.value)}
+                                                    placeholder="03xx-xxxxxxx"
+                                                    className="w-full px-3 py-1.5 border border-gray-300 rounded-lg bg-white text-gray-900 font-mono focus:border-[#0B3B7B] outline-none"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block font-bold text-gray-700 mb-1">Shop / Business</label>
+                                                <input
+                                                    type="text"
+                                                    value={walkinNewBusiness}
+                                                    onChange={(e) => setWalkinNewBusiness(e.target.value)}
+                                                    placeholder="Optional shop name"
+                                                    className="w-full px-3 py-1.5 border border-gray-300 rounded-lg bg-white text-gray-900 focus:border-[#0B3B7B] outline-none"
+                                                />
+                                            </div>
+                                        </div>
+                                        <div>
+                                            <label className="block font-bold text-gray-700 mb-1">Address</label>
+                                            <input
+                                                type="text"
+                                                value={walkinNewAddress}
+                                                onChange={(e) => setWalkinNewAddress(e.target.value)}
+                                                placeholder="Timergara"
+                                                className="w-full px-3 py-1.5 border border-gray-300 rounded-lg bg-white text-gray-900 focus:border-[#0B3B7B] outline-none"
+                                            />
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <div>
+                                        <label className="block font-bold text-gray-700 mb-1">Select Existing Customer <span className="text-rose-600">*</span></label>
+                                        <select
+                                            value={walkinExistingCustomerId}
+                                            onChange={(e) => setWalkinExistingCustomerId(e.target.value)}
+                                            className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 font-semibold focus:border-[#0B3B7B] outline-none"
+                                        >
+                                            <option value="">-- Choose Wholesale Customer --</option>
+                                            {customers.map(c => (
+                                                <option key={c.id} value={c.id}>
+                                                    {c.name}{c.business_name ? ` (${c.business_name})` : ''}{c.phone ? ` • ${c.phone}` : ''}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+                            <button
+                                type="button"
+                                onClick={() => setDeleteTarget(null)}
+                                disabled={deletingPayment}
+                                className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleConfirmDeletePayment}
+                                disabled={deletingPayment}
+                                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-2xs cursor-pointer disabled:opacity-50"
+                            >
+                                {deletingPayment ? 'Deleting...' : (isWalkinDeleteTarget ? 'Create Ledger & Delete' : 'Yes, Delete Payment')}
+                            </button>
                         </div>
                     </div>
                 </div>
