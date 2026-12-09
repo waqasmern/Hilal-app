@@ -3979,14 +3979,39 @@ app.get('/api/suppliers/:id/ledger', (req, res) => {
         if (err) return res.status(500).json({ error: err.message });
         if (!supplier) return res.status(404).json({ error: 'Supplier not found' });
 
-        db.all("SELECT * FROM supplier_ledger WHERE supplier_id = ? ORDER BY created_at ASC, id ASC", [id], (err, entries) => {
+        db.all(`
+            SELECT sl.*, p.payment_method, p.reference_no, p.notes as payment_notes
+            FROM supplier_ledger sl
+            LEFT JOIN payments p ON sl.payment_id = p.id
+            WHERE sl.supplier_id = ?
+            ORDER BY sl.created_at ASC, sl.id ASC
+        `, [id], (err, entries) => {
             if (err) return res.status(500).json({ error: err.message });
+
+            // Detect which return_ids have a paired return_cash_refund entry (v4+ traceable cash refunds)
+            const pairedCashReturnIds = new Set(
+                entries
+                    .filter(e => e.type === 'return_cash_refund' && e.return_id)
+                    .map(e => Number(e.return_id))
+            );
 
             let running = 0;
             const ledgerWithRunning = entries.map(entry => {
-                if (entry.type === 'purchase') running += entry.amount;
-                else if (entry.type === 'payment' || entry.type === 'return') running -= entry.amount;
-                return { ...entry, running_balance: running };
+                const isLegacyCashRefund =
+                    entry.type === 'return' &&
+                    !pairedCashReturnIds.has(Number(entry.return_id)) &&
+                    (entry.refund_method === 'cash' || (entry.description && entry.description.includes('Cash Refund Received')));
+
+                if (entry.type === 'purchase' || entry.type === 'return_cash_refund' || entry.type === 'return_void') {
+                    running += Number(entry.amount || 0);
+                } else if (entry.type === 'payment' || entry.type === 'return_cash_refund_void' || (entry.type === 'return' && !isLegacyCashRefund)) {
+                    running -= Number(entry.amount || 0);
+                }
+                return {
+                    ...entry,
+                    running_balance: Math.round(running * 100) / 100,
+                    is_cash_refund: isLegacyCashRefund || entry.type === 'return_cash_refund' || entry.type === 'return_cash_refund_void'
+                };
             });
 
             db.all(`
@@ -3994,17 +4019,36 @@ app.get('/api/suppliers/:id/ledger', (req, res) => {
                 FROM purchases p
                 LEFT JOIN purchase_items pi ON p.id = pi.purchase_id
                 WHERE p.supplier_id = ?
-    GROUP BY p.id
+                GROUP BY p.id
                 ORDER BY p.created_at DESC
-    `, [id], (err, purchases) => {
-                res.json({ supplier, ledger: ledgerWithRunning, purchases: purchases || [] });
+            `, [id], (err, purchases) => {
+                db.all(`
+                    SELECT pr.*, p.supplier_invoice_no as original_invoice_no, u.username as cashier_name,
+                           vu.username as voided_by_name, COUNT(pri.id) as item_count
+                    FROM purchase_returns pr
+                    LEFT JOIN purchases p ON pr.purchase_id = p.id
+                    LEFT JOIN users u ON pr.user_id = u.id
+                    LEFT JOIN users vu ON pr.voided_by = vu.id
+                    LEFT JOIN purchase_return_items pri ON pri.purchase_return_id = pr.id
+                    WHERE pr.supplier_id = ?
+                    GROUP BY pr.id
+                    ORDER BY pr.created_at DESC, pr.id DESC
+                `, [id], (retErr, returns) => {
+                    res.json({
+                        supplier,
+                        ledger: ledgerWithRunning,
+                        purchases: purchases || [],
+                        returns: returns || []
+                    });
+                });
             });
         });
     });
 });
 
-app.get('/api/purchases/:id', (req, res) => {
+app.get('/api/purchases/:id', (req, res, next) => {
     const { id } = req.params;
+    if (id === 'returns') return next();
     db.get(`
         SELECT p.*, s.name as supplier_name, s.company_name, s.phone as supplier_phone, s.address as supplier_address
         FROM purchases p
@@ -4015,15 +4059,87 @@ app.get('/api/purchases/:id', (req, res) => {
         if (!purchase) return res.status(404).json({ error: 'Purchase bill not found' });
 
         db.all(`
-            SELECT pi.*, v.sku, v.variant_name, p.name as product_name, pt.name as packaging_name
+            SELECT pi.*, v.sku, v.variant_name, v.current_stock, p.name as product_name, pt.name as packaging_name,
+                   COALESCE(pp.conversion_factor, 1) as conversion_factor,
+                   COALESCE((
+                       SELECT SUM(pri.quantity)
+                       FROM purchase_return_items pri
+                       JOIN purchase_returns pr ON pr.id = pri.purchase_return_id
+                       WHERE COALESCE(pr.status, 'posted') != 'void'
+                         AND (
+                             pri.purchase_item_id = pi.id
+                             OR (pri.purchase_item_id IS NULL AND pr.purchase_id = pi.purchase_id AND pri.variant_id = pi.variant_id AND pri.packaging_type_id = pi.packaging_type_id)
+                         )
+                   ), 0) as returned_quantity
             FROM purchase_items pi
             JOIN product_variants v ON pi.variant_id = v.id
             JOIN products p ON v.product_id = p.id
             JOIN packaging_types pt ON pi.packaging_type_id = pt.id
+            LEFT JOIN product_packagings pp ON pp.variant_id = pi.variant_id AND pp.packaging_type_id = pi.packaging_type_id
             WHERE pi.purchase_id = ?
-    `, [purchase.id], (err, items) => {
+        `, [purchase.id], (err, items) => {
             if (err) return res.status(500).json({ error: err.message });
-            res.json({ ...purchase, items });
+            const enrichedItems = (items || []).map(it => {
+                const origQty = Number(it.quantity) || 0;
+                const retQty = Number(it.returned_quantity) || 0;
+                return {
+                    ...it,
+                    returned_quantity: retQty,
+                    remaining_returnable_qty: Math.max(0, Math.round((origQty - retQty) * 10000) / 10000)
+                };
+            });
+
+            // Also fetch posted (non-void) returns & returned items for this purchase bill
+            db.all(`
+                SELECT pr.id, pr.total_amount, pr.refund_method, pr.applied_purchase_reduction, pr.remarks, pr.created_at,
+                       pri.quantity as ret_qty, pri.return_price,
+                       prod.name as product_name, v.variant_name, pt.name as packaging_name
+                FROM purchase_returns pr
+                LEFT JOIN purchase_return_items pri ON pri.purchase_return_id = pr.id
+                LEFT JOIN product_variants v ON pri.variant_id = v.id
+                LEFT JOIN products prod ON v.product_id = prod.id
+                LEFT JOIN packaging_types pt ON pri.packaging_type_id = pt.id
+                WHERE pr.purchase_id = ? AND COALESCE(pr.status, 'posted') != 'void'
+                ORDER BY pr.created_at ASC, pr.id ASC, pri.id ASC
+            `, [purchase.id], (retErr, retRows) => {
+                const returnsMap = new Map();
+                for (const r of (retRows || [])) {
+                    if (!returnsMap.has(r.id)) {
+                        returnsMap.set(r.id, {
+                            id: r.id,
+                            debit_note_no: `DN-${String(r.id).padStart(5, '0')}`,
+                            total_amount: Number(r.total_amount) || 0,
+                            refund_method: r.refund_method || 'credit',
+                            applied_purchase_reduction: Number(r.applied_purchase_reduction) || 0,
+                            remarks: r.remarks || '',
+                            created_at: r.created_at,
+                            items: []
+                        });
+                    }
+                    if (r.product_name) {
+                        returnsMap.get(r.id).items.push({
+                            product_name: r.product_name,
+                            variant_name: r.variant_name,
+                            packaging_name: r.packaging_name,
+                            quantity: Number(r.ret_qty) || 0,
+                            return_price: Number(r.return_price) || 0
+                        });
+                    }
+                }
+                const billReturns = Array.from(returnsMap.values());
+                const totalReturnedAmount = billReturns.reduce((s, r) => s + r.total_amount, 0);
+                const appliedCreditReturns = billReturns
+                    .filter(r => r.refund_method !== 'cash')
+                    .reduce((s, r) => s + (r.applied_purchase_reduction || r.total_amount), 0);
+
+                res.json({
+                    ...purchase,
+                    items: enrichedItems,
+                    returns: billReturns,
+                    total_returned_amount: Math.round(totalReturnedAmount * 100) / 100,
+                    applied_credit_returns: Math.round(appliedCreditReturns * 100) / 100
+                });
+            });
         });
     });
 });
@@ -4566,12 +4682,280 @@ VALUES(?, 'supplier', ?, ?, ?, ?, ?, ?)`,
     });
 });
 
+// Admin-only: Edit Purchase Bill (reverses old stock, applies new stock with server-side factors, syncs supplier ledger & balance)
+app.put('/api/purchases/:id', authenticateToken, requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const {
+        supplier_id,
+        supplier_invoice_no,
+        invoice_date,
+        items,
+        discount,
+        additional_charges,
+        amount_paid,
+        payment_method
+    } = req.body;
+
+    const txRun = (sql, params = []) => new Promise((resolve, reject) => {
+        db.run(sql, params, function (err) {
+            if (err) reject(err);
+            else resolve({ lastID: this.lastID, changes: this.changes });
+        });
+    });
+    const txGet = (sql, params = []) => new Promise((resolve, reject) => {
+        db.get(sql, params, (err, row) => (err ? reject(err) : resolve(row)));
+    });
+    const txAll = (sql, params = []) => new Promise((resolve, reject) => {
+        db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows || [])));
+    });
+
+    let txStarted = false;
+    try {
+        const oldPur = await txGet("SELECT * FROM purchases WHERE id = ? OR uuid = ? LIMIT 1", [id, id]);
+        if (!oldPur) return res.status(404).json({ error: 'Purchase bill not found' });
+        const actualId = oldPur.id;
+
+        const targetSupplierId = supplier_id ? parseInt(supplier_id, 10) : oldPur.supplier_id;
+        const newInvNo = supplier_invoice_no !== undefined ? String(supplier_invoice_no).trim() : (oldPur.supplier_invoice_no || '');
+        const newInvDate = (invoice_date && String(invoice_date).trim()) ? String(invoice_date).trim() : (oldPur.invoice_date || getLocalDate());
+        const newDiscount = discount !== undefined ? (parseFloat(discount) || 0) : (parseFloat(oldPur.discount) || 0);
+        const newCharges = additional_charges !== undefined ? (parseFloat(additional_charges) || 0) : (parseFloat(oldPur.additional_charges) || 0);
+        const newPayMethod = payment_method || oldPur.payment_method || 'cash';
+
+        let newGross = parseFloat(oldPur.gross_amount) || 0;
+        const hasNewItems = Array.isArray(items) && items.length > 0;
+        let factorMap = null;
+        if (hasNewItems) {
+            factorMap = await resolveServerConversionFactors(items);
+            newGross = items.reduce((sum, it) => sum + ((parseFloat(it.quantity) || 0) * (parseFloat(it.purchase_price) || 0)), 0);
+        }
+
+        const newNet = Math.max(0, newGross - newDiscount + newCharges);
+        const newPaid = amount_paid !== undefined ? Math.min(newNet, Math.max(0, parseFloat(amount_paid) || 0)) : Math.min(newNet, parseFloat(oldPur.amount_paid) || 0);
+        const newRemaining = Math.max(0, newNet - newPaid);
+        const oldRemaining = parseFloat(oldPur.remaining_balance) || 0;
+        const nowTime = getLocalNow();
+
+        await txRun("BEGIN TRANSACTION");
+        txStarted = true;
+
+        if (hasNewItems) {
+            const oldItems = await txAll(`
+                SELECT pi.*, COALESCE(pp.conversion_factor, 1) as conversion_factor
+                FROM purchase_items pi
+                LEFT JOIN product_packagings pp ON (pp.variant_id = pi.variant_id AND pp.packaging_type_id = pi.packaging_type_id)
+                WHERE pi.purchase_id = ?
+            `, [actualId]);
+
+            for (const oldIt of oldItems) {
+                const eqQty = (parseFloat(oldIt.quantity) || 0) * (parseFloat(oldIt.conversion_factor) || 1);
+                if (eqQty > 0) {
+                    await txRun("UPDATE product_variants SET current_stock = MAX(0, COALESCE(current_stock, 0) - ?) WHERE id = ?", [eqQty, oldIt.variant_id]);
+                    await txRun("UPDATE inventory_stock SET quantity = MAX(0, COALESCE(quantity, 0) - ?) WHERE variant_id = ?", [eqQty, oldIt.variant_id]);
+                }
+            }
+
+            await txRun("DELETE FROM purchase_items WHERE purchase_id = ?", [actualId]);
+
+            for (const it of items) {
+                const qty = parseFloat(it.quantity) || 0;
+                const price = parseFloat(it.purchase_price) || 0;
+                const lineTotal = qty * price;
+                const factor = getAuthoritativeFactor(factorMap, it.variant_id, it.packaging_type_id);
+                const eqQty = qty * factor;
+
+                await txRun(
+                    `INSERT INTO purchase_items (uuid, purchase_id, variant_id, packaging_type_id, quantity, purchase_price, total)
+                     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                    [generateUUID(), actualId, it.variant_id, it.packaging_type_id, qty, price, lineTotal]
+                );
+
+                await txRun("UPDATE product_variants SET current_stock = COALESCE(current_stock, 0) + ? WHERE id = ?", [eqQty, it.variant_id]);
+                await txRun("UPDATE inventory_stock SET quantity = COALESCE(quantity, 0) + ? WHERE variant_id = ?", [eqQty, it.variant_id]);
+
+                if (price > 0 && it.packaging_type_id) {
+                    await txRun("UPDATE product_packagings SET purchase_price = ? WHERE variant_id = ? AND packaging_type_id = ?", [price, it.variant_id, it.packaging_type_id]);
+                }
+            }
+        }
+
+        await txRun(
+            `UPDATE purchases
+             SET supplier_id = ?, supplier_invoice_no = ?, invoice_date = ?, gross_amount = ?, discount = ?,
+                 additional_charges = ?, net_amount = ?, amount_paid = ?, remaining_balance = ?, payment_method = ?
+             WHERE id = ?`,
+            [targetSupplierId, newInvNo, newInvDate, newGross, newDiscount, newCharges, newNet, newPaid, newRemaining, newPayMethod, actualId]
+        );
+
+        // Sync supplier balance & supplier_ledger
+        if (oldPur.supplier_id === targetSupplierId) {
+            const balDelta = newRemaining - oldRemaining;
+            if (balDelta !== 0) {
+                await txRun("UPDATE suppliers SET balance = balance + ? WHERE id = ?", [balDelta, targetSupplierId]);
+            }
+            const purLedgerRow = await txGet("SELECT id FROM supplier_ledger WHERE purchase_id = ? AND type = 'purchase' ORDER BY id ASC LIMIT 1", [actualId]);
+            if (purLedgerRow) {
+                await txRun("UPDATE supplier_ledger SET amount = ?, description = ? WHERE id = ?", [newNet, `Purchase Invoice ${newInvNo || actualId}`, purLedgerRow.id]);
+            } else {
+                await txRun(
+                    `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, amount, type, description, payment_date, created_at)
+                     VALUES (?, ?, ?, ?, 'purchase', ?, ?, ?)`,
+                    [generateUUID(), targetSupplierId, actualId, newNet, `Purchase Invoice ${newInvNo || actualId}`, newInvDate, nowTime]
+                );
+            }
+
+            const payLedgerRow = await txGet("SELECT id FROM supplier_ledger WHERE purchase_id = ? AND type = 'payment' ORDER BY id ASC LIMIT 1", [actualId]);
+            if (payLedgerRow) {
+                if (newPaid > 0) {
+                    await txRun("UPDATE supplier_ledger SET amount = ?, description = ? WHERE id = ?", [newPaid, `Payment for Purchase Invoice ${newInvNo || actualId}`, payLedgerRow.id]);
+                } else {
+                    await txRun("DELETE FROM supplier_ledger WHERE id = ?", [payLedgerRow.id]);
+                }
+            } else if (newPaid > 0) {
+                await txRun(
+                    `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, amount, type, description, payment_date, created_at)
+                     VALUES (?, ?, ?, ?, 'payment', ?, ?, ?)`,
+                    [generateUUID(), targetSupplierId, actualId, newPaid, `Payment for Purchase Invoice ${newInvNo || actualId}`, newInvDate, nowTime]
+                );
+            }
+        } else {
+            if (oldPur.supplier_id && oldRemaining !== 0) {
+                await txRun("UPDATE suppliers SET balance = balance - ? WHERE id = ?", [oldRemaining, oldPur.supplier_id]);
+            }
+            await txRun("DELETE FROM supplier_ledger WHERE purchase_id = ?", [actualId]);
+            if (targetSupplierId) {
+                if (newRemaining !== 0) {
+                    await txRun("UPDATE suppliers SET balance = balance + ? WHERE id = ?", [newRemaining, targetSupplierId]);
+                }
+                await txRun(
+                    `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, amount, type, description, payment_date, created_at)
+                     VALUES (?, ?, ?, ?, 'purchase', ?, ?, ?)`,
+                    [generateUUID(), targetSupplierId, actualId, newNet, `Purchase Invoice ${newInvNo || actualId}`, newInvDate, nowTime]
+                );
+                if (newPaid > 0) {
+                    await txRun(
+                        `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, amount, type, description, payment_date, created_at)
+                         VALUES (?, ?, ?, ?, 'payment', ?, ?, ?)`,
+                        [generateUUID(), targetSupplierId, actualId, newPaid, `Payment for Purchase Invoice ${newInvNo || actualId}`, newInvDate, nowTime]
+                    );
+                }
+            }
+        }
+
+        // Sync checkout supplier payment in payments table
+        const payRef = oldPur.supplier_invoice_no || `PUR-${actualId}`;
+        const existingPay = await txGet("SELECT id FROM payments WHERE party_type = 'supplier' AND (reference_no = ? OR reference_no = ?) ORDER BY id ASC LIMIT 1", [payRef, `PUR-${actualId}`]);
+        if (existingPay) {
+            if (newPaid > 0) {
+                await txRun("UPDATE payments SET amount = ?, payment_method = ?, party_id = ?, reference_no = ? WHERE id = ?", [newPaid, newPayMethod, targetSupplierId, newInvNo || `PUR-${actualId}`, existingPay.id]);
+            } else {
+                await txRun("DELETE FROM payments WHERE id = ?", [existingPay.id]);
+            }
+        } else if (newPaid > 0) {
+            await txRun(
+                `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, payment_date, notes, created_at)
+                 VALUES (?, 'supplier', ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [generateUUID(), targetSupplierId, newPaid, newPayMethod, newInvNo || `PUR-${actualId}`, req.user?.id || 1, newInvDate, `Payment for Purchase Invoice ${newInvNo || actualId}`, nowTime]
+            );
+        }
+
+        await txRun("COMMIT");
+        txStarted = false;
+
+        invalidateProductsCache();
+        logAudit(req.user?.id || 1, req.user?.username || 'admin', 'EDIT_PURCHASE', 'purchases', actualId, `Admin edited purchase ${newInvNo || actualId}. Net: ${newNet}, Paid: ${newPaid}`);
+        res.json({ success: true, message: 'Purchase bill updated successfully', purchaseId: actualId });
+    } catch (err) {
+        if (txStarted) await txRun("ROLLBACK").catch(() => { });
+        res.status(500).json({ error: err.message || 'Failed to update purchase bill' });
+    }
+});
+
+// Admin-only: Delete Purchase Bill (reverses inward stock, supplier balance, supplier ledger, and checkout payment)
+app.delete('/api/purchases/:id', authenticateToken, requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const txRun = (sql, params = []) => new Promise((resolve, reject) => {
+        db.run(sql, params, function (err) {
+            if (err) reject(err);
+            else resolve({ lastID: this.lastID, changes: this.changes });
+        });
+    });
+    const txGet = (sql, params = []) => new Promise((resolve, reject) => {
+        db.get(sql, params, (err, row) => (err ? reject(err) : resolve(row)));
+    });
+    const txAll = (sql, params = []) => new Promise((resolve, reject) => {
+        db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows || [])));
+    });
+
+    let txStarted = false;
+    try {
+        const pur = await txGet("SELECT * FROM purchases WHERE id = ? OR uuid = ? LIMIT 1", [id, id]);
+        if (!pur) return res.status(404).json({ error: 'Purchase bill not found' });
+
+        const purItems = await txAll(`
+            SELECT pi.*, COALESCE(pp.conversion_factor, 1) as conversion_factor
+            FROM purchase_items pi
+            LEFT JOIN product_packagings pp ON (pp.variant_id = pi.variant_id AND pp.packaging_type_id = pi.packaging_type_id)
+            WHERE pi.purchase_id = ?
+        `, [pur.id]);
+
+        const remBal = parseFloat(pur.remaining_balance) || 0;
+        const paidAmt = parseFloat(pur.amount_paid) || 0;
+
+        await txRun("BEGIN TRANSACTION");
+        txStarted = true;
+
+        // 1. Reverse inward stock
+        for (const it of purItems) {
+            const eqQty = (parseFloat(it.quantity) || 0) * (parseFloat(it.conversion_factor) || 1);
+            if (eqQty > 0) {
+                await txRun("UPDATE product_variants SET current_stock = MAX(0, COALESCE(current_stock, 0) - ?) WHERE id = ?", [eqQty, it.variant_id]);
+                await txRun("UPDATE inventory_stock SET quantity = MAX(0, COALESCE(quantity, 0) - ?) WHERE variant_id = ?", [eqQty, it.variant_id]);
+            }
+        }
+
+        // 2. Reverse supplier balance & remove purchase ledger rows
+        if (pur.supplier_id && remBal !== 0) {
+            await txRun("UPDATE suppliers SET balance = balance - ? WHERE id = ?", [remBal, pur.supplier_id]);
+        }
+        await txRun("DELETE FROM supplier_ledger WHERE purchase_id = ?", [pur.id]);
+
+        if (paidAmt > 0) {
+            const payRef = pur.supplier_invoice_no || `PUR-${pur.id}`;
+            const checkoutPay = await txGet("SELECT id FROM payments WHERE party_type = 'supplier' AND (reference_no = ? OR reference_no = ?) ORDER BY id ASC LIMIT 1", [payRef, `PUR-${pur.id}`]);
+            if (checkoutPay) {
+                await txRun("DELETE FROM payments WHERE id = ?", [checkoutPay.id]);
+            }
+        }
+
+        // 3. Delete stock movements, purchase_items, and purchase record
+        await txRun("DELETE FROM stock_movements WHERE reference_id = ? AND reference_type = 'PURCHASE'", [String(pur.id)]);
+        await txRun("DELETE FROM purchase_items WHERE purchase_id = ?", [pur.id]);
+        await txRun("DELETE FROM purchases WHERE id = ?", [pur.id]);
+
+        await txRun("COMMIT");
+        txStarted = false;
+
+        invalidateProductsCache();
+        logAudit(req.user?.id || 1, req.user?.username || 'admin', 'DELETE_PURCHASE', 'purchases', pur.id, `Admin deleted purchase bill ${pur.supplier_invoice_no || pur.id} (Rs. ${pur.net_amount})`);
+        res.json({ success: true, message: `Purchase bill ${pur.supplier_invoice_no || '#' + pur.id} deleted and stock/balances reversed.` });
+    } catch (err) {
+        if (txStarted) await txRun("ROLLBACK").catch(() => { });
+        res.status(500).json({ error: err.message || 'Failed to delete purchase bill' });
+    }
+});
+
 app.get('/api/purchases', (req, res) => {
     const isPaginated = req.query.paginate === 'true' || req.query.page !== undefined;
 
     if (!isPaginated) {
         db.all(`
-            SELECT p.*, s.name as supplier_name, s.company_name, COUNT(pi.id) as item_count
+            SELECT p.*, s.name as supplier_name, s.company_name, COUNT(pi.id) as item_count,
+                   COALESCE((
+                       SELECT SUM(pr.total_amount)
+                       FROM purchase_returns pr
+                       WHERE pr.purchase_id = p.id AND COALESCE(pr.status, 'posted') != 'void'
+                   ), 0) as returned_amount
             FROM purchases p
             LEFT JOIN suppliers s ON p.supplier_id = s.id
             LEFT JOIN purchase_items pi ON p.id = pi.purchase_id
@@ -6334,99 +6718,722 @@ app.post('/api/sales/returns/:id/send-whatsapp', authenticateToken, async (req, 
     }
 });
 
+// In-process write serializer to prevent overlapping BEGIN IMMEDIATE transactions under concurrent LAN traffic
+let _purchaseReturnWriteQueue = Promise.resolve();
+function withPurchaseReturnLock(fn) {
+    const run = _purchaseReturnWriteQueue.then(fn, fn);
+    _purchaseReturnWriteQueue = run.catch(() => {});
+    return run;
+}
+
+const prTxRun = (sql, params = []) => new Promise((resolve, reject) => {
+    db.run(sql, params, function (err) {
+        if (err) reject(err);
+        else resolve({ lastID: this.lastID, changes: this.changes });
+    });
+});
+const prTxGet = (sql, params = []) => new Promise((resolve, reject) => {
+    db.get(sql, params, (err, row) => (err ? reject(err) : resolve(row)));
+});
+const prTxAll = (sql, params = []) => new Promise((resolve, reject) => {
+    db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows || [])));
+});
+
+// List Purchase Returns / Debit Notes
+app.get('/api/purchases/returns', (req, res) => {
+    const { supplier_id, purchase_id, startDate, endDate, status, limit = 200 } = req.query;
+    const where = [];
+    const params = [];
+    if (supplier_id) { where.push('pr.supplier_id = ?'); params.push(supplier_id); }
+    if (purchase_id) { where.push('pr.purchase_id = ?'); params.push(purchase_id); }
+    if (status) { where.push("COALESCE(pr.status, 'posted') = ?"); params.push(status); }
+    if (startDate && endDate) {
+        where.push('DATE(pr.created_at) >= ? AND DATE(pr.created_at) <= ?');
+        params.push(startDate, endDate);
+    }
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const lim = Math.min(Math.max(parseInt(limit, 10) || 200, 1), 1000);
+    params.push(lim);
+
+    db.all(`
+        SELECT pr.*,
+               COALESCE(pr.status, 'posted') as status,
+               s.name as supplier_name, s.company_name, s.phone as supplier_phone,
+               p.supplier_invoice_no as original_invoice_no, p.invoice_date as original_invoice_date,
+               u.username as cashier_name,
+               vu.username as voided_by_name,
+               COUNT(pri.id) as item_count
+        FROM purchase_returns pr
+        LEFT JOIN suppliers s ON pr.supplier_id = s.id
+        LEFT JOIN purchases p ON pr.purchase_id = p.id
+        LEFT JOIN users u ON pr.user_id = u.id
+        LEFT JOIN users vu ON pr.voided_by = vu.id
+        LEFT JOIN purchase_return_items pri ON pri.purchase_return_id = pr.id
+        ${whereSql}
+        GROUP BY pr.id
+        ORDER BY pr.created_at DESC, pr.id DESC
+        LIMIT ?
+    `, params, (err, rows) => {
+        if (err) return res.status(500).json({ error: err.message });
+        res.json((rows || []).map(r => ({
+            ...r,
+            debit_note_no: `DN-${String(r.id).padStart(5, '0')}`
+        })));
+    });
+});
+
+// Get Single Purchase Return / Debit Note with Line Items
+app.get('/api/purchases/returns/:id', (req, res) => {
+    const { id } = req.params;
+    db.get(`
+        SELECT pr.*,
+               COALESCE(pr.status, 'posted') as status,
+               s.name as supplier_name, s.company_name, s.phone as supplier_phone, s.address as supplier_address,
+               s.balance as current_supplier_balance,
+               p.supplier_invoice_no as original_invoice_no, p.invoice_date as original_invoice_date, p.net_amount as original_purchase_net,
+               u.username as cashier_name,
+               vu.username as voided_by_name
+        FROM purchase_returns pr
+        LEFT JOIN suppliers s ON pr.supplier_id = s.id
+        LEFT JOIN purchases p ON pr.purchase_id = p.id
+        LEFT JOIN users u ON pr.user_id = u.id
+        LEFT JOIN users vu ON pr.voided_by = vu.id
+        WHERE pr.id = ?
+    `, [id], (err, ret) => {
+        if (err) return res.status(500).json({ error: err.message });
+        if (!ret) return res.status(404).json({ error: 'Purchase return / Debit note not found' });
+
+        db.all(`
+            SELECT pri.*, v.sku, v.variant_name, prod.name as product_name, pt.name as packaging_name,
+                   COALESCE(pp.conversion_factor, 1) as conversion_factor
+            FROM purchase_return_items pri
+            JOIN product_variants v ON pri.variant_id = v.id
+            JOIN products prod ON v.product_id = prod.id
+            JOIN packaging_types pt ON pri.packaging_type_id = pt.id
+            LEFT JOIN product_packagings pp ON pp.variant_id = pri.variant_id AND pp.packaging_type_id = pri.packaging_type_id
+            WHERE pri.purchase_return_id = ?
+            ORDER BY pri.id ASC
+        `, [ret.id], (itemsErr, items) => {
+            if (itemsErr) return res.status(500).json({ error: itemsErr.message });
+            res.json({
+                ...ret,
+                debit_note_no: `DN-${String(ret.id).padStart(5, '0')}`,
+                items: items || []
+            });
+        });
+    });
+});
+
+// Create Purchase Return (Atomic, Idempotent, Concurrency-Safe)
 app.post('/api/purchases/returns', authenticateToken, async (req, res) => {
-    const { purchase_id, supplier_id, items, total_amount, refund_method = 'credit', remarks } = req.body;
-    if (!supplier_id || !Array.isArray(items) || items.length === 0 || !total_amount) {
-        return res.status(400).json({ error: 'Supplier, items, and total amount required' });
+    const { purchase_id, supplier_id, items, refund_method = 'credit', remarks, client_request_id } = req.body;
+    const cleanMethod = refund_method === 'cash' ? 'cash' : 'credit';
+
+    if (!supplier_id || !Array.isArray(items) || items.length === 0) {
+        return res.status(400).json({ error: 'Supplier and at least one return item are required' });
+    }
+
+    const normalizedItems = items.map(it => ({
+        purchase_item_id: it.purchase_item_id ? Number(it.purchase_item_id) : null,
+        variant_id: Number(it.variant_id),
+        packaging_type_id: Number(it.packaging_type_id),
+        quantity: Number(it.quantity),
+        return_price: Number(it.return_price)
+    }));
+
+    for (const it of normalizedItems) {
+        if (!it.variant_id || !it.packaging_type_id || !(it.quantity > 0) || !(it.return_price >= 0)) {
+            return res.status(400).json({ error: 'Each return item must have valid product, packaging, positive quantity, and non-negative rate' });
+        }
+    }
+
+    const computedTotal = Math.round(normalizedItems.reduce((sum, it) => sum + (it.quantity * it.return_price), 0) * 100) / 100;
+    if (!(computedTotal > 0)) {
+        return res.status(400).json({ error: 'Total return value must be greater than 0' });
     }
 
     let factorMap;
     try {
-        factorMap = await resolveServerConversionFactors(items);
+        factorMap = await resolveServerConversionFactors(normalizedItems);
     } catch (fErr) {
         return res.status(500).json({ error: fErr.message });
     }
 
-    db.serialize(() => {
-        db.run("BEGIN TRANSACTION");
-        const returnNow = getLocalNow();
-        const returnDate = getLocalDate();
-        const returnUUID = generateUUID();
+    const cleanClientReqId = client_request_id ? String(client_request_id).trim().slice(0, 128) : null;
 
-        db.run(
-            `INSERT INTO purchase_returns (uuid, purchase_id, supplier_id, user_id, total_amount, refund_method, remarks, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            [returnUUID, purchase_id || null, supplier_id, req.user.id, total_amount, refund_method || 'credit', remarks || 'Supplier purchase return', returnNow],
-            function (err) {
-                if (err) {
-                    db.run("ROLLBACK");
-                    return res.status(500).json({ error: err.message });
-                }
-                const returnId = this.lastID;
-
-                const itemStmt = db.prepare(`
-                    INSERT INTO purchase_return_items (uuid, purchase_return_id, variant_id, packaging_type_id, quantity, return_price)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                `);
-
-                const movementStmt = db.prepare(`
-                    INSERT INTO stock_movements (uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, reference_id, reference_type, notes, user_id, created_at)
-                    VALUES (?, ?, ?, 'PURCHASE_RETURN', ?, ?, ?, ?, 'PURCHASE_RETURN', ?, ?, ?)
-                `);
-
-                items.forEach(it => {
-                    itemStmt.run(generateUUID(), returnId, it.variant_id, it.packaging_type_id, it.quantity, it.return_price);
-
-                    const factor = getAuthoritativeFactor(factorMap, it.variant_id, it.packaging_type_id);
-                    const equivalentQty = (parseFloat(it.quantity) || 0) * factor;
-
-                    // Deduct returned stock
-                    db.run(`UPDATE product_variants SET current_stock = MAX(0, COALESCE(current_stock, 0) - ?) WHERE id = ?`, [equivalentQty, it.variant_id]);
-                    db.run(`UPDATE inventory_stock SET quantity = MAX(0, COALESCE(quantity, 0) - ?) WHERE variant_id = ?`, [equivalentQty, it.variant_id]);
-
-                    movementStmt.run(
-                        generateUUID(), it.variant_id, it.packaging_type_id,
-                        it.quantity, equivalentQty, -equivalentQty, String(returnId),
-                        `Purchase return to supplier #${supplier_id}`, req.user.id, returnNow
+    try {
+        const result = await withPurchaseReturnLock(async () => {
+            await prTxRun("BEGIN IMMEDIATE");
+            try {
+                // 1. Idempotency check (protects against duplicate clicks / LAN retries)
+                if (cleanClientReqId) {
+                    const existing = await prTxGet(
+                        "SELECT id, total_amount, applied_purchase_reduction FROM purchase_returns WHERE client_request_id = ?",
+                        [cleanClientReqId]
                     );
-                });
+                    if (existing) {
+                        await prTxRun("COMMIT");
+                        return {
+                            status: 200,
+                            body: {
+                                success: true,
+                                duplicate: true,
+                                returnId: existing.id,
+                                debit_note_no: `DN-${String(existing.id).padStart(5, '0')}`,
+                                total_amount: existing.total_amount,
+                                applied_purchase_reduction: existing.applied_purchase_reduction || 0
+                            }
+                        };
+                    }
+                }
 
-                itemStmt.finalize();
-                movementStmt.finalize();
+                // 2. Validate Supplier
+                const supplier = await prTxGet("SELECT * FROM suppliers WHERE id = ?", [supplier_id]);
+                if (!supplier) {
+                    await prTxRun("ROLLBACK");
+                    return { status: 404, body: { error: 'Supplier not found' } };
+                }
 
-                // Settlement Handling
-                if (refund_method === 'cash') {
-                    // Supplier returned cash to our shop drawer (cash inflow)
-                    db.run(
+                // 3. Validate Linked Purchase & Remaining Returnable Quantities (Atomic inside write lock)
+                let linkedPurchase = null;
+                if (purchase_id) {
+                    linkedPurchase = await prTxGet("SELECT * FROM purchases WHERE id = ?", [purchase_id]);
+                    if (!linkedPurchase) {
+                        await prTxRun("ROLLBACK");
+                        return { status: 404, body: { error: 'Linked purchase bill not found' } };
+                    }
+                    if (Number(linkedPurchase.supplier_id) !== Number(supplier_id)) {
+                        await prTxRun("ROLLBACK");
+                        return { status: 400, body: { error: 'Selected supplier does not match the linked purchase bill' } };
+                    }
+
+                    const origPurchaseItems = await prTxAll(
+                        "SELECT id, variant_id, packaging_type_id, quantity FROM purchase_items WHERE purchase_id = ?",
+                        [linkedPurchase.id]
+                    );
+                    const postedReturnItems = await prTxAll(`
+                        SELECT pri.purchase_item_id, pri.variant_id, pri.packaging_type_id, pri.quantity
+                        FROM purchase_return_items pri
+                        JOIN purchase_returns pr ON pr.id = pri.purchase_return_id
+                        WHERE pr.purchase_id = ? AND COALESCE(pr.status, 'posted') != 'void'
+                    `, [linkedPurchase.id]);
+
+                    // Build remaining returnable qty map per purchase_item_id
+                    const remainingByItemId = new Map();
+                    for (const pi of origPurchaseItems) {
+                        const alreadyReturned = postedReturnItems
+                            .filter(ri => ri.purchase_item_id ? Number(ri.purchase_item_id) === Number(pi.id) : (Number(ri.variant_id) === Number(pi.variant_id) && Number(ri.packaging_type_id) === Number(pi.packaging_type_id)))
+                            .reduce((s, ri) => s + (Number(ri.quantity) || 0), 0);
+                        remainingByItemId.set(Number(pi.id), Math.max(0, (Number(pi.quantity) || 0) - alreadyReturned));
+                    }
+
+                    for (const it of normalizedItems) {
+                        let matchedPi = null;
+                        if (it.purchase_item_id) {
+                            matchedPi = origPurchaseItems.find(pi => Number(pi.id) === Number(it.purchase_item_id));
+                        } else {
+                            matchedPi = origPurchaseItems.find(pi => Number(pi.variant_id) === it.variant_id && Number(pi.packaging_type_id) === it.packaging_type_id);
+                            if (matchedPi) it.purchase_item_id = matchedPi.id;
+                        }
+                        if (!matchedPi) {
+                            await prTxRun("ROLLBACK");
+                            return { status: 400, body: { error: 'Returned item does not belong to the linked purchase bill' } };
+                        }
+                        const avail = remainingByItemId.get(Number(matchedPi.id)) || 0;
+                        if (it.quantity > avail + 1e-6) {
+                            await prTxRun("ROLLBACK");
+                            return {
+                                status: 400,
+                                body: { error: `Return quantity (${it.quantity}) exceeds remaining returnable quantity (${Math.round(avail * 10000) / 10000}) on this purchase bill` }
+                            };
+                        }
+                        remainingByItemId.set(Number(matchedPi.id), Math.max(0, avail - it.quantity));
+                    }
+                }
+
+                // 4. Insert Purchase Return Header
+                const returnNow = getLocalNow();
+                const returnDate = getLocalDate();
+                const returnUUID = generateUUID();
+
+                const insRet = await prTxRun(
+                    `INSERT INTO purchase_returns (uuid, purchase_id, supplier_id, user_id, total_amount, refund_method, remarks, status, client_request_id, applied_purchase_reduction, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, 'posted', ?, 0, ?)`,
+                    [returnUUID, purchase_id || null, supplier_id, req.user.id, computedTotal, cleanMethod, remarks || 'Supplier purchase return', cleanClientReqId, returnNow]
+                );
+                const returnId = insRet.lastID;
+                const dnNumber = `DN-${String(returnId).padStart(5, '0')}`;
+
+                // 5. Insert Return Items + Deduct Stock + Log Stock Movements
+                for (const it of normalizedItems) {
+                    const factor = getAuthoritativeFactor(factorMap, it.variant_id, it.packaging_type_id);
+                    const equivalentQty = Math.round((it.quantity * factor) * 10000) / 10000;
+
+                    await prTxRun(
+                        `INSERT INTO purchase_return_items (uuid, purchase_return_id, purchase_item_id, variant_id, packaging_type_id, quantity, equivalent_qty, return_price, created_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        [generateUUID(), returnId, it.purchase_item_id || null, it.variant_id, it.packaging_type_id, it.quantity, equivalentQty, it.return_price, returnNow]
+                    );
+
+                    await prTxRun(
+                        `UPDATE product_variants SET current_stock = MAX(0, COALESCE(current_stock, 0) - ?) WHERE id = ?`,
+                        [equivalentQty, it.variant_id]
+                    );
+                    await prTxRun(
+                        `UPDATE inventory_stock SET quantity = MAX(0, COALESCE(quantity, 0) - ?) WHERE variant_id = ?`,
+                        [equivalentQty, it.variant_id]
+                    );
+
+                    await prTxRun(
+                        `INSERT INTO stock_movements (uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, reference_id, reference_type, notes, user_id, created_at)
+                         VALUES (?, ?, ?, 'PURCHASE_RETURN', ?, ?, ?, ?, 'PURCHASE_RETURN', ?, ?, ?)`,
+                        [generateUUID(), it.variant_id, it.packaging_type_id, it.quantity, equivalentQty, -equivalentQty, String(returnId), `Debit Note ${dnNumber} to supplier #${supplier_id}`, req.user.id, returnNow]
+                    );
+                }
+
+                // 6. Accounting Settlement (Credit Khata vs Cash Refund — Separately Traceable)
+                let appliedPurchaseReduction = 0;
+
+                if (cleanMethod === 'cash') {
+                    // Cash inflow into shop drawer from supplier
+                    await prTxRun(
                         `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
                          VALUES (?, 'supplier', ?, ?, 'cash', ?, ?, 'desktop', ?, ?, ?)`,
-                        [generateUUID(), supplier_id, -total_amount, purchase_id ? `PUR-${purchase_id}` : null, req.user.id, `Supplier Cash Refund for Return #${returnId}`, returnDate, returnNow]
+                        [generateUUID(), supplier_id, -computedTotal, dnNumber, req.user.id, `Supplier Cash Refund for Debit Note ${dnNumber}`, returnDate, returnNow]
                     );
 
-                    db.run(
-                        `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, amount, type, description, payment_date, created_at)
-                         VALUES (?, ?, ?, ?, 'return', ?, ?, ?)`,
-                        [generateUUID(), supplier_id, purchase_id || null, total_amount, `Purchase Return #${returnId} - Cash Refund Received`, returnDate, returnNow]
+                    // Paired Ledger Entries: Return Credit (-R) + Cash Refund Settlement (+R) => Net 0 on Supplier Payable, both traceable!
+                    await prTxRun(
+                        `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, return_id, amount, type, refund_method, description, payment_date, created_at)
+                         VALUES (?, ?, ?, ?, ?, 'return', 'cash', ?, ?, ?)`,
+                        [generateUUID(), supplier_id, purchase_id || null, returnId, computedTotal, `Debit Note ${dnNumber} - Goods Returned`, returnDate, returnNow]
+                    );
+                    await prTxRun(
+                        `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, return_id, amount, type, refund_method, description, payment_date, created_at)
+                         VALUES (?, ?, ?, ?, ?, 'return_cash_refund', 'cash', ?, ?, ?)`,
+                        [generateUUID(), supplier_id, purchase_id || null, returnId, computedTotal, `Cash Refund Received for Debit Note ${dnNumber}`, returnDate, returnNow]
                     );
                 } else {
-                    // Reduce supplier payable balance (or set advance with supplier if overpaid)
-                    db.run(
-                        `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, amount, type, description, payment_date, created_at)
-                         VALUES (?, ?, ?, ?, 'return', ?, ?, ?)`,
-                        [generateUUID(), supplier_id, purchase_id || null, total_amount, `Purchase Return #${returnId} - Payable Reduced`, returnDate, returnNow]
+                    // Credit Return: Reduce Supplier Payable Balance (or create advance credit if overpaid)
+                    await prTxRun(
+                        `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, return_id, amount, type, refund_method, description, payment_date, created_at)
+                         VALUES (?, ?, ?, ?, ?, 'return', 'credit', ?, ?, ?)`,
+                        [generateUUID(), supplier_id, purchase_id || null, returnId, computedTotal, `Debit Note ${dnNumber} - Payable Reduced`, returnDate, returnNow]
                     );
-                    db.run(`UPDATE suppliers SET balance = balance - ? WHERE id = ?`, [total_amount, supplier_id]);
+                    await prTxRun(
+                        `UPDATE suppliers SET balance = balance - ? WHERE id = ?`,
+                        [computedTotal, supplier_id]
+                    );
+
+                    // Reduce linked purchase bill remaining_balance (up to remaining due; never double-counts amount_paid)
+                    if (linkedPurchase && Number(linkedPurchase.remaining_balance || 0) > 0) {
+                        appliedPurchaseReduction = Math.round(Math.min(Number(linkedPurchase.remaining_balance), computedTotal) * 100) / 100;
+                        if (appliedPurchaseReduction > 0) {
+                            await prTxRun(
+                                `UPDATE purchases SET remaining_balance = MAX(0, remaining_balance - ?) WHERE id = ?`,
+                                [appliedPurchaseReduction, linkedPurchase.id]
+                            );
+                            await prTxRun(
+                                `UPDATE purchase_returns SET applied_purchase_reduction = ? WHERE id = ?`,
+                                [appliedPurchaseReduction, returnId]
+                            );
+                            await prTxRun(
+                                `INSERT INTO purchase_return_allocations (purchase_return_id, purchase_id, amount, created_at)
+                                 VALUES (?, ?, ?, ?)`,
+                                [returnId, linkedPurchase.id, appliedPurchaseReduction, returnNow]
+                            );
+                        }
+                    }
                 }
 
-                db.run("COMMIT", (err) => {
-                    if (err) return res.status(500).json({ error: err.message });
-                    logAudit(req.user.id, req.user.username, 'PURCHASE_RETURN', 'purchase_returns', returnId, `Returned Rs. ${total_amount} (Method: ${refund_method})`);
-                    syncEngine.enqueueSync('PURCHASE_RETURN', 'purchase_returns', returnId, req.body);
-                    res.json({ success: true, returnId });
-                });
+                await prTxRun("COMMIT");
+                invalidateProductsCache();
+                logAudit(req.user.id, req.user.username, 'PURCHASE_RETURN', 'purchase_returns', returnId, `Debit Note ${dnNumber}: Returned Rs. ${computedTotal} (Method: ${cleanMethod})`);
+                syncEngine.enqueueSync('PURCHASE_RETURN', 'purchase_returns', returnId, { ...req.body, returnId, debit_note_no: dnNumber, total_amount: computedTotal });
+
+                return {
+                    status: 200,
+                    body: {
+                        success: true,
+                        returnId,
+                        debit_note_no: dnNumber,
+                        total_amount: computedTotal,
+                        applied_purchase_reduction: appliedPurchaseReduction
+                    }
+                };
+            } catch (txErr) {
+                try { await prTxRun("ROLLBACK"); } catch (_) {}
+                throw txErr;
             }
-        );
-    });
+        });
+
+        return res.status(result.status).json(result.body);
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// Admin-Only Edit Purchase Return (Atomic Reversal + Re-Application of Stock, Ledger, Payments & Bill Allocation)
+app.put('/api/purchases/returns/:id', authenticateToken, requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const { items, refund_method = 'credit', remarks } = req.body;
+    const cleanMethod = refund_method === 'cash' ? 'cash' : 'credit';
+
+    if (!Array.isArray(items) || items.length === 0) {
+        return res.status(400).json({ error: 'At least one return item is required' });
+    }
+
+    const normalizedItems = items.map(it => ({
+        purchase_item_id: it.purchase_item_id ? Number(it.purchase_item_id) : null,
+        variant_id: Number(it.variant_id),
+        packaging_type_id: Number(it.packaging_type_id),
+        quantity: Number(it.quantity),
+        return_price: Number(it.return_price)
+    }));
+
+    for (const it of normalizedItems) {
+        if (!it.variant_id || !it.packaging_type_id || !(it.quantity > 0) || !(it.return_price >= 0)) {
+            return res.status(400).json({ error: 'Each return item must have valid product, packaging, positive quantity, and non-negative rate' });
+        }
+    }
+
+    const computedTotal = Math.round(normalizedItems.reduce((sum, it) => sum + (it.quantity * it.return_price), 0) * 100) / 100;
+    if (!(computedTotal > 0)) {
+        return res.status(400).json({ error: 'Total return value must be greater than 0' });
+    }
+
+    let factorMap;
+    try {
+        factorMap = await resolveServerConversionFactors(normalizedItems);
+    } catch (fErr) {
+        return res.status(500).json({ error: fErr.message });
+    }
+
+    try {
+        const result = await withPurchaseReturnLock(async () => {
+            await prTxRun("BEGIN IMMEDIATE");
+            try {
+                const oldRet = await prTxGet("SELECT * FROM purchase_returns WHERE id = ?", [id]);
+                if (!oldRet) {
+                    await prTxRun("ROLLBACK");
+                    return { status: 404, body: { error: 'Purchase return / Debit note not found' } };
+                }
+                if (oldRet.status === 'void') {
+                    await prTxRun("ROLLBACK");
+                    return { status: 400, body: { error: 'Cannot edit a voided Debit Note' } };
+                }
+
+                const dnNumber = `DN-${String(oldRet.id).padStart(5, '0')}`;
+                const editNow = getLocalNow();
+                const origDate = String(oldRet.created_at || getLocalDate()).slice(0, 10);
+                const origCreatedAt = oldRet.created_at || editNow;
+
+                // 1. Validate against Linked Purchase Bill (excluding this return's own old items)
+                let linkedPurchase = null;
+                if (oldRet.purchase_id) {
+                    linkedPurchase = await prTxGet("SELECT * FROM purchases WHERE id = ?", [oldRet.purchase_id]);
+                    if (linkedPurchase) {
+                        const origPurchaseItems = await prTxAll(
+                            "SELECT id, variant_id, packaging_type_id, quantity FROM purchase_items WHERE purchase_id = ?",
+                            [linkedPurchase.id]
+                        );
+                        const otherPostedItems = await prTxAll(`
+                            SELECT pri.purchase_item_id, pri.variant_id, pri.packaging_type_id, pri.quantity
+                            FROM purchase_return_items pri
+                            JOIN purchase_returns pr ON pr.id = pri.purchase_return_id
+                            WHERE pr.purchase_id = ? AND pr.id != ? AND COALESCE(pr.status, 'posted') != 'void'
+                        `, [linkedPurchase.id, oldRet.id]);
+
+                        const remainingByItemId = new Map();
+                        for (const pi of origPurchaseItems) {
+                            const alreadyReturned = otherPostedItems
+                                .filter(ri => ri.purchase_item_id ? Number(ri.purchase_item_id) === Number(pi.id) : (Number(ri.variant_id) === Number(pi.variant_id) && Number(ri.packaging_type_id) === Number(pi.packaging_type_id)))
+                                .reduce((s, ri) => s + (Number(ri.quantity) || 0), 0);
+                            remainingByItemId.set(Number(pi.id), Math.max(0, (Number(pi.quantity) || 0) - alreadyReturned));
+                        }
+
+                        for (const it of normalizedItems) {
+                            let matchedPi = null;
+                            if (it.purchase_item_id) {
+                                matchedPi = origPurchaseItems.find(pi => Number(pi.id) === Number(it.purchase_item_id));
+                            } else {
+                                matchedPi = origPurchaseItems.find(pi => Number(pi.variant_id) === it.variant_id && Number(pi.packaging_type_id) === it.packaging_type_id);
+                                if (matchedPi) it.purchase_item_id = matchedPi.id;
+                            }
+                            if (!matchedPi) {
+                                await prTxRun("ROLLBACK");
+                                return { status: 400, body: { error: 'Returned item does not belong to the linked purchase bill' } };
+                            }
+                            const avail = remainingByItemId.get(Number(matchedPi.id)) || 0;
+                            if (it.quantity > avail + 1e-6) {
+                                await prTxRun("ROLLBACK");
+                                return {
+                                    status: 400,
+                                    body: { error: `Return quantity (${it.quantity}) exceeds maximum returnable quantity (${Math.round(avail * 10000) / 10000}) on this purchase bill` }
+                                };
+                            }
+                            remainingByItemId.set(Number(matchedPi.id), Math.max(0, avail - it.quantity));
+                        }
+                    }
+                }
+
+                // 2. Reverse Old Stock
+                const oldItems = await prTxAll(`
+                    SELECT pri.*, COALESCE(pp.conversion_factor, 1) as current_conversion_factor
+                    FROM purchase_return_items pri
+                    LEFT JOIN product_packagings pp ON pp.variant_id = pri.variant_id AND pp.packaging_type_id = pri.packaging_type_id
+                    WHERE pri.purchase_return_id = ?
+                `, [oldRet.id]);
+
+                for (const oi of oldItems) {
+                    const oldEq = oi.equivalent_qty !== null && oi.equivalent_qty !== undefined
+                        ? Number(oi.equivalent_qty)
+                        : (Number(oi.quantity) || 0) * (Number(oi.current_conversion_factor) || 1);
+                    await prTxRun(`UPDATE product_variants SET current_stock = COALESCE(current_stock, 0) + ? WHERE id = ?`, [oldEq, oi.variant_id]);
+                    await prTxRun(`UPDATE inventory_stock SET quantity = COALESCE(quantity, 0) + ? WHERE variant_id = ?`, [oldEq, oi.variant_id]);
+                }
+                await prTxRun(`DELETE FROM purchase_return_items WHERE purchase_return_id = ?`, [oldRet.id]);
+                await prTxRun(`DELETE FROM stock_movements WHERE reference_type = 'PURCHASE_RETURN' AND reference_id = ? AND movement_type = 'PURCHASE_RETURN'`, [String(oldRet.id)]);
+
+                // 3. Reverse Old Financials
+                if (oldRet.refund_method === 'cash') {
+                    await prTxRun(
+                        `DELETE FROM payments WHERE party_type = 'supplier' AND party_id = ? AND reference_no = ? AND amount < 0`,
+                        [oldRet.supplier_id, dnNumber]
+                    );
+                } else {
+                    await prTxRun(`UPDATE suppliers SET balance = balance + ? WHERE id = ?`, [oldRet.total_amount, oldRet.supplier_id]);
+                    const oldAllocs = await prTxAll(`SELECT * FROM purchase_return_allocations WHERE purchase_return_id = ?`, [oldRet.id]);
+                    for (const alloc of oldAllocs) {
+                        await prTxRun(`UPDATE purchases SET remaining_balance = remaining_balance + ? WHERE id = ?`, [alloc.amount, alloc.purchase_id]);
+                    }
+                    await prTxRun(`DELETE FROM purchase_return_allocations WHERE purchase_return_id = ?`, [oldRet.id]);
+                }
+                await prTxRun(`DELETE FROM supplier_ledger WHERE return_id = ?`, [oldRet.id]);
+
+                // 4. Update Purchase Return Header
+                const cleanRemarks = (remarks !== undefined && String(remarks).trim() !== '') ? String(remarks).trim() : (oldRet.remarks || 'Supplier purchase return');
+                await prTxRun(
+                    `UPDATE purchase_returns SET total_amount = ?, refund_method = ?, remarks = ?, applied_purchase_reduction = 0 WHERE id = ?`,
+                    [computedTotal, cleanMethod, cleanRemarks, oldRet.id]
+                );
+
+                // 5. Apply New Items + Stock Deduction
+                for (const it of normalizedItems) {
+                    const factor = getAuthoritativeFactor(factorMap, it.variant_id, it.packaging_type_id);
+                    const equivalentQty = Math.round((it.quantity * factor) * 10000) / 10000;
+
+                    await prTxRun(
+                        `INSERT INTO purchase_return_items (uuid, purchase_return_id, purchase_item_id, variant_id, packaging_type_id, quantity, equivalent_qty, return_price, created_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        [generateUUID(), oldRet.id, it.purchase_item_id || null, it.variant_id, it.packaging_type_id, it.quantity, equivalentQty, it.return_price, origCreatedAt]
+                    );
+                    await prTxRun(`UPDATE product_variants SET current_stock = MAX(0, COALESCE(current_stock, 0) - ?) WHERE id = ?`, [equivalentQty, it.variant_id]);
+                    await prTxRun(`UPDATE inventory_stock SET quantity = MAX(0, COALESCE(quantity, 0) - ?) WHERE variant_id = ?`, [equivalentQty, it.variant_id]);
+                    await prTxRun(
+                        `INSERT INTO stock_movements (uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, reference_id, reference_type, notes, user_id, created_at)
+                         VALUES (?, ?, ?, 'PURCHASE_RETURN', ?, ?, ?, ?, 'PURCHASE_RETURN', ?, ?, ?)`,
+                        [generateUUID(), it.variant_id, it.packaging_type_id, it.quantity, equivalentQty, -equivalentQty, String(oldRet.id), `Debit Note ${dnNumber} (edited) to supplier #${oldRet.supplier_id}`, req.user.id, origCreatedAt]
+                    );
+                }
+
+                // 6. Apply New Financial Settlement
+                let appliedPurchaseReduction = 0;
+                if (cleanMethod === 'cash') {
+                    await prTxRun(
+                        `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
+                         VALUES (?, 'supplier', ?, ?, 'cash', ?, ?, 'desktop', ?, ?, ?)`,
+                        [generateUUID(), oldRet.supplier_id, -computedTotal, dnNumber, req.user.id, `Supplier Cash Refund for Debit Note ${dnNumber}`, origDate, origCreatedAt]
+                    );
+                    await prTxRun(
+                        `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, return_id, amount, type, refund_method, description, payment_date, created_at)
+                         VALUES (?, ?, ?, ?, ?, 'return', 'cash', ?, ?, ?)`,
+                        [generateUUID(), oldRet.supplier_id, oldRet.purchase_id || null, oldRet.id, computedTotal, `Debit Note ${dnNumber} - Goods Returned`, origDate, origCreatedAt]
+                    );
+                    await prTxRun(
+                        `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, return_id, amount, type, refund_method, description, payment_date, created_at)
+                         VALUES (?, ?, ?, ?, ?, 'return_cash_refund', 'cash', ?, ?, ?)`,
+                        [generateUUID(), oldRet.supplier_id, oldRet.purchase_id || null, oldRet.id, computedTotal, `Cash Refund Received for Debit Note ${dnNumber}`, origDate, origCreatedAt]
+                    );
+                } else {
+                    await prTxRun(
+                        `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, return_id, amount, type, refund_method, description, payment_date, created_at)
+                         VALUES (?, ?, ?, ?, ?, 'return', 'credit', ?, ?, ?)`,
+                        [generateUUID(), oldRet.supplier_id, oldRet.purchase_id || null, oldRet.id, computedTotal, `Debit Note ${dnNumber} - Payable Reduced`, origDate, origCreatedAt]
+                    );
+                    await prTxRun(`UPDATE suppliers SET balance = balance - ? WHERE id = ?`, [computedTotal, oldRet.supplier_id]);
+
+                    if (oldRet.purchase_id) {
+                        const freshPur = await prTxGet("SELECT id, remaining_balance FROM purchases WHERE id = ?", [oldRet.purchase_id]);
+                        if (freshPur && Number(freshPur.remaining_balance || 0) > 0) {
+                            appliedPurchaseReduction = Math.round(Math.min(Number(freshPur.remaining_balance), computedTotal) * 100) / 100;
+                            if (appliedPurchaseReduction > 0) {
+                                await prTxRun(`UPDATE purchases SET remaining_balance = MAX(0, remaining_balance - ?) WHERE id = ?`, [appliedPurchaseReduction, freshPur.id]);
+                                await prTxRun(`UPDATE purchase_returns SET applied_purchase_reduction = ? WHERE id = ?`, [appliedPurchaseReduction, oldRet.id]);
+                                await prTxRun(
+                                    `INSERT INTO purchase_return_allocations (purchase_return_id, purchase_id, amount, created_at)
+                                     VALUES (?, ?, ?, ?)`,
+                                    [oldRet.id, freshPur.id, appliedPurchaseReduction, editNow]
+                                );
+                            }
+                        }
+                    }
+                }
+
+                await prTxRun("COMMIT");
+                invalidateProductsCache();
+                logAudit(req.user.id, req.user.username, 'EDIT_PURCHASE_RETURN', 'purchase_returns', oldRet.id, `Edited Debit Note ${dnNumber}: Old Rs. ${oldRet.total_amount} (${oldRet.refund_method}) -> New Rs. ${computedTotal} (${cleanMethod})`);
+
+                return {
+                    status: 200,
+                    body: {
+                        success: true,
+                        returnId: oldRet.id,
+                        debit_note_no: dnNumber,
+                        total_amount: computedTotal,
+                        applied_purchase_reduction: appliedPurchaseReduction
+                    }
+                };
+            } catch (txErr) {
+                try { await prTxRun("ROLLBACK"); } catch (_) {}
+                throw txErr;
+            }
+        });
+
+        return res.status(result.status).json(result.body);
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// Admin-Only Void Purchase Return (Never Hard-Deletes; Posts Reversing Transactions)
+app.post('/api/purchases/returns/:id/void', authenticateToken, requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const reason = String(req.body?.reason || 'Reversed by administrator').trim();
+
+    try {
+        const result = await withPurchaseReturnLock(async () => {
+            await prTxRun("BEGIN IMMEDIATE");
+            try {
+                const ret = await prTxGet("SELECT * FROM purchase_returns WHERE id = ?", [id]);
+                if (!ret) {
+                    await prTxRun("ROLLBACK");
+                    return { status: 404, body: { error: 'Purchase return / Debit note not found' } };
+                }
+                if (ret.status === 'void') {
+                    await prTxRun("ROLLBACK");
+                    return { status: 400, body: { error: 'This Debit Note has already been voided' } };
+                }
+
+                const dnNumber = `DN-${String(ret.id).padStart(5, '0')}`;
+                const returnNow = getLocalNow();
+                const returnDate = getLocalDate();
+
+                const retItems = await prTxAll(`
+                    SELECT pri.*, COALESCE(pp.conversion_factor, 1) as current_conversion_factor
+                    FROM purchase_return_items pri
+                    LEFT JOIN product_packagings pp ON pp.variant_id = pri.variant_id AND pp.packaging_type_id = pri.packaging_type_id
+                    WHERE pri.purchase_return_id = ?
+                `, [ret.id]);
+
+                const allocations = await prTxAll(
+                    "SELECT * FROM purchase_return_allocations WHERE purchase_return_id = ?",
+                    [ret.id]
+                );
+
+                // 1. Mark Return as Void (preserve audit trail)
+                await prTxRun(
+                    `UPDATE purchase_returns
+                     SET status = 'void', voided_at = ?, voided_by = ?, void_reason = ?,
+                         remarks = COALESCE(remarks, '') || ' [VOIDED: ' || ? || ']'
+                     WHERE id = ?`,
+                    [returnNow, req.user.id, reason, reason, ret.id]
+                );
+
+                // 2. Restore Stock (exact equivalent_qty deducted at posting time)
+                for (const it of retItems) {
+                    const eqQty = it.equivalent_qty !== null && it.equivalent_qty !== undefined
+                        ? Number(it.equivalent_qty)
+                        : (Number(it.quantity) || 0) * (Number(it.current_conversion_factor) || 1);
+
+                    await prTxRun(
+                        `UPDATE product_variants SET current_stock = COALESCE(current_stock, 0) + ? WHERE id = ?`,
+                        [eqQty, it.variant_id]
+                    );
+                    await prTxRun(
+                        `UPDATE inventory_stock SET quantity = COALESCE(quantity, 0) + ? WHERE variant_id = ?`,
+                        [eqQty, it.variant_id]
+                    );
+                    await prTxRun(
+                        `INSERT INTO stock_movements (uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, reference_id, reference_type, notes, user_id, created_at)
+                         VALUES (?, ?, ?, 'PURCHASE_RETURN_VOID', ?, ?, ?, ?, 'PURCHASE_RETURN', ?, ?, ?)`,
+                        [generateUUID(), it.variant_id, it.packaging_type_id, it.quantity, eqQty, eqQty, String(ret.id), `Void reversal of Debit Note ${dnNumber}`, req.user.id, returnNow]
+                    );
+                }
+
+                // 3. Reverse Financial Settlement
+                if (ret.refund_method === 'cash') {
+                    // Reverse Cash Drawer Inflow (+total_amount offsets original -total_amount)
+                    await prTxRun(
+                        `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
+                         VALUES (?, 'supplier', ?, ?, 'cash', ?, ?, 'desktop', ?, ?, ?)`,
+                        [generateUUID(), ret.supplier_id, ret.total_amount, `VOID-${dnNumber}`, req.user.id, `Void Reversal of Cash Refund for Debit Note ${dnNumber}`, returnDate, returnNow]
+                    );
+
+                    // Paired reversing ledger entries (net 0 on payable, fully traceable)
+                    await prTxRun(
+                        `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, return_id, amount, type, refund_method, description, payment_date, created_at)
+                         VALUES (?, ?, ?, ?, ?, 'return_void', 'cash', ?, ?, ?)`,
+                        [generateUUID(), ret.supplier_id, ret.purchase_id || null, ret.id, ret.total_amount, `Void Reversal of Debit Note ${dnNumber} - Goods Return Cancelled`, returnDate, returnNow]
+                    );
+                    await prTxRun(
+                        `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, return_id, amount, type, refund_method, description, payment_date, created_at)
+                         VALUES (?, ?, ?, ?, ?, 'return_cash_refund_void', 'cash', ?, ?, ?)`,
+                        [generateUUID(), ret.supplier_id, ret.purchase_id || null, ret.id, ret.total_amount, `Void Reversal of Cash Refund for Debit Note ${dnNumber}`, returnDate, returnNow]
+                    );
+                } else {
+                    // Credit Return Void: Restore Supplier Payable Balance
+                    await prTxRun(
+                        `UPDATE suppliers SET balance = balance + ? WHERE id = ?`,
+                        [ret.total_amount, ret.supplier_id]
+                    );
+                    await prTxRun(
+                        `INSERT INTO supplier_ledger (uuid, supplier_id, purchase_id, return_id, amount, type, refund_method, description, payment_date, created_at)
+                         VALUES (?, ?, ?, ?, ?, 'return_void', 'adjustment', ?, ?, ?)`,
+                        [generateUUID(), ret.supplier_id, ret.purchase_id || null, ret.id, ret.total_amount, `Void Reversal of Debit Note ${dnNumber}`, returnDate, returnNow]
+                    );
+
+                    // Restore exact linked purchase remaining_balance allocations
+                    for (const alloc of allocations) {
+                        await prTxRun(
+                            `UPDATE purchases SET remaining_balance = remaining_balance + ? WHERE id = ?`,
+                            [alloc.amount, alloc.purchase_id]
+                        );
+                    }
+                }
+
+                await prTxRun("COMMIT");
+                invalidateProductsCache();
+                logAudit(req.user.id, req.user.username, 'VOID_PURCHASE_RETURN', 'purchase_returns', ret.id, `Voided Debit Note ${dnNumber} (Rs. ${ret.total_amount}) — ${reason}`);
+
+                return {
+                    status: 200,
+                    body: {
+                        success: true,
+                        debit_note_no: dnNumber,
+                        message: `Debit Note ${dnNumber} voided and reversed successfully`
+                    }
+                };
+            } catch (txErr) {
+                try { await prTxRun("ROLLBACK"); } catch (_) {}
+                throw txErr;
+            }
+        });
+
+        return res.status(result.status).json(result.body);
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
 });
 
 // ─── CLOUD SERVER SYNC INGEST & PULL (IDEMPOTENCY & CONFLICT HANDLING) ──────

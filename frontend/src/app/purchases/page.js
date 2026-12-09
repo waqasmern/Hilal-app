@@ -12,12 +12,14 @@ import {
     IconSearch,
     IconSpinner,
     IconSuppliers,
+    IconEdit,
     IconTrash,
     IconRefresh,
     IconCalendar
 } from '../components/Icons';
 import CustomModalAlert from '../components/CustomModalAlert';
 import FastProductSearchModal from '../components/FastProductSearchModal';
+import { apiUrl } from '../../lib/api';
 
 function parseDate(dateInput) {
     if (!dateInput) return null;
@@ -42,6 +44,8 @@ function toYMD(dateInput) {
 
 export default function PurchasesPage() {
     const settings = useSelector(state => state.settings);
+    const { user } = useSelector(state => state.auth || {});
+    const isAdmin = user?.role === 'admin';
     const [purchases, setPurchases] = useState([]);
     const [suppliers, setSuppliers] = useState([]);
     const [products, setProducts] = useState([]);
@@ -57,8 +61,11 @@ export default function PurchasesPage() {
     const [supplierFilter, setSupplierFilter] = useState('all');
     const [statusFilter, setStatusFilter] = useState('all');
 
-    // Create Purchase Bill Modal State
+    // Create / Edit Purchase Bill Modal State
     const [createBillModalOpen, setCreateBillModalOpen] = useState(false);
+    const [editingPurchaseId, setEditingPurchaseId] = useState(null);
+    const [deletePurchaseTarget, setDeletePurchaseTarget] = useState(null);
+    const [deletingPurchase, setDeletingPurchase] = useState(false);
     const [billSupplierId, setBillSupplierId] = useState('');
     const [billInvoiceNo, setBillInvoiceNo] = useState('');
     const [billInvoiceDate, setBillInvoiceDate] = useState('');
@@ -80,12 +87,26 @@ export default function PurchasesPage() {
     const [loadingPurchaseDetail, setLoadingPurchaseDetail] = useState(false);
 
     // Return to Supplier Modal State
+    const [activeTab, setActiveTab] = useState('bills'); // 'bills' | 'returns'
+    const [purchaseReturns, setPurchaseReturns] = useState([]);
     const [returnModalOpen, setReturnModalOpen] = useState(false);
+    const [editingReturnId, setEditingReturnId] = useState(null);
+    const [returnPurchaseTarget, setReturnPurchaseTarget] = useState(null);
+    const [loadingReturnItems, setLoadingReturnItems] = useState(false);
+    const [returnClientRequestId, setReturnClientRequestId] = useState('');
     const [selectedSupplierForReturn, setSelectedSupplierForReturn] = useState('');
     const [returnItems, setReturnItems] = useState([]);
     const [returnRemarks, setReturnRemarks] = useState('Wholesale Return to Supplier');
     const [returnRefundMethod, setReturnRefundMethod] = useState('credit'); // 'credit' (Khata) | 'cash' (Drawer inflow)
     const [submittingReturn, setSubmittingReturn] = useState(false);
+
+    // Debit Note View & Admin Void State
+    const [debitNoteModalOpen, setDebitNoteModalOpen] = useState(false);
+    const [selectedDebitNote, setSelectedDebitNote] = useState(null);
+    const [loadingDebitNote, setLoadingDebitNote] = useState(false);
+    const [voidReturnTarget, setVoidReturnTarget] = useState(null);
+    const [voidReturnReason, setVoidReturnReason] = useState('');
+    const [voidingReturn, setVoidingReturn] = useState(false);
 
     // Non-blocking Custom Modal Alerts
     const [modalAlert, setModalAlert] = useState({
@@ -116,7 +137,7 @@ export default function PurchasesPage() {
     const loadAllData = async () => {
         setLoading(true);
         try {
-            await Promise.all([fetchPurchases(), fetchSuppliers(), fetchProducts()]);
+            await Promise.all([fetchPurchases(), fetchPurchaseReturns(), fetchSuppliers(), fetchProducts()]);
         } catch (err) {
             console.error('Error loading purchases data:', err);
         } finally {
@@ -126,7 +147,7 @@ export default function PurchasesPage() {
 
     const fetchPurchases = async () => {
         try {
-            const res = await fetch('http://localhost:5000/api/purchases');
+            const res = await fetch(apiUrl('/api/purchases'));
             if (res.ok) {
                 const data = await res.json();
                 setPurchases(data || []);
@@ -136,9 +157,21 @@ export default function PurchasesPage() {
         }
     };
 
+    const fetchPurchaseReturns = async () => {
+        try {
+            const res = await fetch(apiUrl('/api/purchases/returns'));
+            if (res.ok) {
+                const data = await res.json();
+                setPurchaseReturns(data || []);
+            }
+        } catch (err) {
+            console.error('Failed to fetch purchase returns:', err);
+        }
+    };
+
     const fetchSuppliers = async () => {
         try {
-            const res = await fetch('http://localhost:5000/api/suppliers');
+            const res = await fetch(apiUrl('/api/suppliers'));
             if (res.ok) {
                 const data = await res.json();
                 setSuppliers(data || []);
@@ -154,7 +187,7 @@ export default function PurchasesPage() {
 
     const fetchProducts = async () => {
         try {
-            const res = await fetch('http://localhost:5000/api/products');
+            const res = await fetch(apiUrl('/api/products'));
             if (res.ok) {
                 const data = await res.json();
                 setProducts(data || []);
@@ -198,7 +231,69 @@ export default function PurchasesPage() {
             total: Number(pack.purchase_price) || 0
         }]);
 
+        setEditingPurchaseId(null);
         setCreateBillModalOpen(true);
+    };
+
+    // Admin: Open Existing Purchase Bill for Edit
+    const handleOpenEditPurchase = async (purchase) => {
+        if (!isAdmin || !purchase?.id) return;
+        try {
+            const res = await fetch(apiUrl(`/api/purchases/${purchase.id}`));
+            if (!res.ok) {
+                return showAlert('Failed to load purchase bill details for editing.', 'error');
+            }
+            const detail = await res.json();
+            setEditingPurchaseId(detail.id);
+            setBillSupplierId(String(detail.supplier_id || ''));
+            setBillInvoiceNo(detail.supplier_invoice_no || '');
+            setBillInvoiceDate(detail.invoice_date || (detail.created_at ? detail.created_at.split(' ')[0] : toYMD(new Date())));
+            setBillDiscount(String(detail.discount || 0));
+            setBillAdditionalCharges(String(detail.additional_charges || 0));
+            setBillAmountPaid(String(detail.amount_paid || 0));
+            setBillPaymentMethod(detail.payment_method || 'cash');
+            setBillNotes(detail.notes || '');
+
+            const mappedItems = (detail.items || []).map(it => ({
+                variant_id: it.variant_id,
+                packaging_type_id: it.packaging_type_id,
+                quantity: parseFloat(it.quantity) || 1,
+                purchase_price: parseFloat(it.purchase_price) || 0,
+                conversion_factor: parseFloat(it.conversion_factor) || 1,
+                total: parseFloat(it.total) || ((parseFloat(it.quantity) || 1) * (parseFloat(it.purchase_price) || 0))
+            }));
+            setBillItems(mappedItems.length > 0 ? mappedItems : []);
+            setCreateBillModalOpen(true);
+        } catch (err) {
+            showAlert('Error loading purchase bill: ' + err.message, 'error');
+        }
+    };
+
+    // Admin: Delete Purchase Bill
+    const handleConfirmDeletePurchase = async () => {
+        if (!deletePurchaseTarget || !isAdmin) return;
+        setDeletingPurchase(true);
+        try {
+            const token = localStorage.getItem('token');
+            const res = await fetch(apiUrl(`/api/purchases/${deletePurchaseTarget.id}`), {
+                method: 'DELETE',
+                headers: token ? { Authorization: `Bearer ${token}` } : {}
+            });
+            const data = await res.json();
+            if (res.ok) {
+                setDeletePurchaseTarget(null);
+                await fetchPurchases();
+                await fetchSuppliers();
+                await fetchProducts();
+                showAlert(data.message || 'Purchase bill deleted and stock/balances reversed.', 'success', 'Purchase Deleted');
+            } else {
+                showAlert(data.error || 'Failed to delete purchase bill', 'error');
+            }
+        } catch (err) {
+            showAlert('Error deleting purchase bill: ' + err.message, 'error');
+        } finally {
+            setDeletingPurchase(false);
+        }
     };
 
     // Open Floating Search Modal to select or change product for a specific bill item row
@@ -363,21 +458,28 @@ export default function PurchasesPage() {
                 notes: billNotes.trim()
             };
 
-            const res = await fetch('http://localhost:5000/api/purchases', {
-                method: 'POST',
+            const isEditing = Boolean(editingPurchaseId);
+            const url = isEditing
+                ? apiUrl(`/api/purchases/${editingPurchaseId}`)
+                : apiUrl('/api/purchases');
+            const res = await fetch(url, {
+                method: isEditing ? 'PUT' : 'POST',
                 headers,
                 body: JSON.stringify(payload)
             });
 
             if (res.ok) {
                 setCreateBillModalOpen(false);
+                setEditingPurchaseId(null);
                 await fetchPurchases();
                 await fetchSuppliers();
                 await fetchProducts();
                 showAlert(
-                    `Stock inward purchase bill "${payload.supplier_invoice_no}" recorded successfully! Added ${formattedItems.length} item line(s) to inventory.`,
+                    isEditing
+                        ? `Purchase bill "${payload.supplier_invoice_no}" updated successfully! Inventory & supplier ledger synchronized.`
+                        : `Stock inward purchase bill "${payload.supplier_invoice_no}" recorded successfully! Added ${formattedItems.length} item line(s) to inventory.`,
                     'success',
-                    'Purchase Bill Created'
+                    isEditing ? 'Purchase Bill Updated' : 'Purchase Bill Created'
                 );
             } else {
                 const data = await res.json();
@@ -396,7 +498,7 @@ export default function PurchasesPage() {
         setSelectedPurchaseDetail(null);
         setViewBillModalOpen(true);
         try {
-            const res = await fetch(`http://localhost:5000/api/purchases/${purchaseId}`);
+            const res = await fetch(apiUrl(`/api/purchases/${purchaseId}`));
             if (res.ok) {
                 const data = await res.json();
                 setSelectedPurchaseDetail(data);
@@ -410,80 +512,307 @@ export default function PurchasesPage() {
         }
     };
 
-    // Open Return Modal
-    const openPurchaseReturnModal = (purchase) => {
+    // Open Return Modal — loads actual original purchase items & remaining returnable quantities
+    const openPurchaseReturnModal = async (purchase) => {
+        setEditingReturnId(null);
+        setReturnPurchaseTarget(purchase);
         setSelectedSupplierForReturn(purchase.supplier_id);
-        if (products.length > 0) {
-            const prod = products[0];
-            const pack = (prod.packagings && prod.packagings.length > 0)
-                ? prod.packagings[0]
-                : { packaging_type_id: 1, purchase_price: 100 };
-            setReturnItems([{
-                variant_id: prod.variant_id,
-                packaging_type_id: pack.packaging_type_id,
-                quantity: 1,
-                return_price: Number(pack.purchase_price) || 100
-            }]);
-        }
         setReturnRemarks(`Return against Bill #${purchase.supplier_invoice_no || purchase.id}`);
         setReturnRefundMethod('credit');
+        setReturnClientRequestId(`pr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+        setReturnItems([]);
         setReturnModalOpen(true);
+        setLoadingReturnItems(true);
+        try {
+            const res = await fetch(apiUrl(`/api/purchases/${purchase.id}`));
+            if (res.ok) {
+                const detail = await res.json();
+                setReturnPurchaseTarget(detail);
+                const mapped = (detail.items || []).map(it => ({
+                    purchase_item_id: it.id,
+                    variant_id: it.variant_id,
+                    packaging_type_id: it.packaging_type_id,
+                    product_name: it.product_name,
+                    variant_name: it.variant_name,
+                    packaging_name: it.packaging_name,
+                    original_quantity: Number(it.quantity) || 0,
+                    returned_quantity: Number(it.returned_quantity) || 0,
+                    remaining_returnable_qty: Number(it.remaining_returnable_qty ?? it.quantity) || 0,
+                    current_stock: Number(it.current_stock) || 0,
+                    quantity: 0,
+                    return_price: Number(it.purchase_price) || 0
+                }));
+                const returnableOnes = mapped.filter(m => m.remaining_returnable_qty > 0);
+                if (returnableOnes.length === 1) {
+                    returnableOnes[0].quantity = Math.min(1, returnableOnes[0].remaining_returnable_qty);
+                }
+                setReturnItems(mapped);
+            } else {
+                showAlert('Failed to load original purchase bill items.', 'error');
+            }
+        } catch (err) {
+            showAlert('Error loading purchase bill items: ' + err.message, 'error');
+        } finally {
+            setLoadingReturnItems(false);
+        }
     };
 
-    // Save Purchase Return
+    // Admin-only: Open Existing Posted Debit Note for Editing
+    const handleOpenEditReturn = async (ret) => {
+        if (!isAdmin || !ret?.id || ret.status === 'void') return;
+        setDebitNoteModalOpen(false);
+        setEditingReturnId(ret.id);
+        setSelectedSupplierForReturn(ret.supplier_id);
+        setReturnRemarks(ret.remarks || '');
+        setReturnRefundMethod(ret.refund_method === 'cash' ? 'cash' : 'credit');
+        setReturnItems([]);
+        setReturnPurchaseTarget(null);
+        setReturnModalOpen(true);
+        setLoadingReturnItems(true);
+        try {
+            const dnRes = await fetch(apiUrl(`/api/purchases/returns/${ret.id}`));
+            if (!dnRes.ok) throw new Error('Failed to load Debit Note details');
+            const dn = await dnRes.json();
+            setSelectedSupplierForReturn(dn.supplier_id);
+            setReturnRemarks(dn.remarks || '');
+            setReturnRefundMethod(dn.refund_method === 'cash' ? 'cash' : 'credit');
+
+            if (dn.purchase_id) {
+                const purRes = await fetch(apiUrl(`/api/purchases/${dn.purchase_id}`));
+                if (purRes.ok) {
+                    const pur = await purRes.json();
+                    setReturnPurchaseTarget(pur);
+                    const mapped = (pur.items || []).map(pi => {
+                        const matched = (dn.items || []).find(ri =>
+                            ri.purchase_item_id ? Number(ri.purchase_item_id) === Number(pi.id) : (Number(ri.variant_id) === Number(pi.variant_id) && Number(ri.packaging_type_id) === Number(pi.packaging_type_id))
+                        );
+                        const existingQty = matched ? (Number(matched.quantity) || 0) : 0;
+                        const maxEditable = Math.round(((Number(pi.remaining_returnable_qty) || 0) + existingQty) * 10000) / 10000;
+                        return {
+                            purchase_item_id: pi.id,
+                            variant_id: pi.variant_id,
+                            packaging_type_id: pi.packaging_type_id,
+                            product_name: pi.product_name,
+                            variant_name: pi.variant_name,
+                            packaging_name: pi.packaging_name,
+                            original_quantity: Number(pi.quantity) || 0,
+                            returned_quantity: Math.max(0, (Number(pi.returned_quantity) || 0) - existingQty),
+                            remaining_returnable_qty: maxEditable,
+                            current_stock: Number(pi.current_stock) || 0,
+                            quantity: existingQty,
+                            return_price: matched ? (Number(matched.return_price) || 0) : (Number(pi.purchase_price) || 0)
+                        };
+                    });
+                    setReturnItems(mapped);
+                    return;
+                }
+            }
+
+            // Fallback for general returns without a linked purchase bill
+            setReturnItems((dn.items || []).map(ri => ({
+                purchase_item_id: ri.purchase_item_id || null,
+                variant_id: ri.variant_id,
+                packaging_type_id: ri.packaging_type_id,
+                product_name: ri.product_name,
+                variant_name: ri.variant_name,
+                packaging_name: ri.packaging_name,
+                original_quantity: Number(ri.quantity) || 0,
+                returned_quantity: 0,
+                remaining_returnable_qty: 999999,
+                current_stock: 0,
+                quantity: Number(ri.quantity) || 0,
+                return_price: Number(ri.return_price) || 0
+            })));
+        } catch (err) {
+            showAlert('Error loading Debit Note for edit: ' + err.message, 'error');
+            setReturnModalOpen(false);
+        } finally {
+            setLoadingReturnItems(false);
+        }
+    };
+
+    // Save Purchase Return (Create or Admin Edit)
     const handleSavePurchaseReturn = async (e) => {
         e.preventDefault();
-        const total = returnItems.reduce((sum, it) => sum + ((parseFloat(it.quantity) || 0) * (parseFloat(it.return_price) || 0)), 0);
+        if (submittingReturn) return;
+
+        const activeLines = returnItems.filter(it => (parseFloat(it.quantity) || 0) > 0);
+        if (activeLines.length === 0) {
+            return showAlert('Enter a return quantity (> 0) for at least one item.', 'warning', 'No Items Selected');
+        }
+        for (const it of activeLines) {
+            const q = parseFloat(it.quantity) || 0;
+            if (it.remaining_returnable_qty !== undefined && q > it.remaining_returnable_qty + 1e-6) {
+                return showAlert(
+                    `${it.product_name || 'Item'}: return qty (${q}) exceeds remaining returnable qty (${it.remaining_returnable_qty}).`,
+                    'error',
+                    'Quantity Exceeded'
+                );
+            }
+        }
+
+        const total = activeLines.reduce((sum, it) => sum + ((parseFloat(it.quantity) || 0) * (parseFloat(it.return_price) || 0)), 0);
         if (total <= 0) {
             return showAlert('Valid return items and rate are required.', 'error');
         }
 
         setSubmittingReturn(true);
         try {
-            const token = localStorage.getItem('token');
-            const headers = { 'Content-Type': 'application/json' };
-            if (token && token !== 'null' && token !== 'undefined') {
-                headers['Authorization'] = `Bearer ${token}`;
-            }
-
-            const now = new Date();
-            const pad = (n) => String(n).padStart(2, '0');
-            const localDate = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-            const localDateTime = `${localDate} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-
-            const res = await fetch('http://localhost:5000/api/purchases/returns', {
-                method: 'POST',
-                headers,
+            const isEditingRet = Boolean(editingReturnId);
+            const url = isEditingRet
+                ? apiUrl(`/api/purchases/returns/${editingReturnId}`)
+                : apiUrl('/api/purchases/returns');
+            const res = await fetch(url, {
+                method: isEditingRet ? 'PUT' : 'POST',
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
+                    purchase_id: returnPurchaseTarget?.id || null,
                     supplier_id: selectedSupplierForReturn,
-                    items: returnItems,
+                    items: activeLines.map(it => ({
+                        purchase_item_id: it.purchase_item_id || null,
+                        variant_id: it.variant_id,
+                        packaging_type_id: it.packaging_type_id,
+                        quantity: parseFloat(it.quantity),
+                        return_price: parseFloat(it.return_price) || 0
+                    })),
                     total_amount: total,
                     refund_method: returnRefundMethod,
                     remarks: returnRemarks.trim() || 'Wholesale supplier purchase return',
-                    payment_date: localDate,
-                    created_at: localDateTime
+                    ...(isEditingRet ? {} : { client_request_id: returnClientRequestId })
                 })
             });
 
+            const data = await res.json();
             if (res.ok) {
                 setReturnModalOpen(false);
-                await fetchPurchases();
-                await fetchSuppliers();
+                setEditingReturnId(null);
+                await Promise.all([fetchPurchases(), fetchPurchaseReturns(), fetchSuppliers(), fetchProducts()]);
                 showAlert(
-                    returnRefundMethod === 'cash' 
-                        ? `Purchase return processed! Cash refund of Rs. ${Math.round(total).toLocaleString()} received into shop drawer.` 
-                        : `Purchase return processed! Supplier payable reduced by Rs. ${Math.round(total).toLocaleString()}`,
+                    isEditingRet
+                        ? `Debit Note ${data.debit_note_no || ''} updated! Stock, supplier balance, and bill due recalculated.`
+                        : (returnRefundMethod === 'cash'
+                            ? `Debit Note ${data.debit_note_no || ''} posted! Cash refund of Rs. ${Math.round(total).toLocaleString()} recorded into shop drawer.`
+                            : `Debit Note ${data.debit_note_no || ''} posted! Supplier payable reduced by Rs. ${Math.round(total).toLocaleString()}.`),
                     'success',
-                    'Return Processed'
+                    isEditingRet ? 'Debit Note Updated' : 'Purchase Return Posted'
                 );
             } else {
-                const data = await res.json();
-                showAlert(data.error || 'Failed to process purchase return', 'error');
+                showAlert(data.error || 'Failed to save purchase return', 'error');
             }
         } catch (err) {
             showAlert('Connection error: ' + err.message, 'error');
         } finally {
             setSubmittingReturn(false);
+        }
+    };
+
+    // View Debit Note Details
+    const handleViewDebitNote = async (returnId) => {
+        setDebitNoteModalOpen(true);
+        setLoadingDebitNote(true);
+        setSelectedDebitNote(null);
+        try {
+            const res = await fetch(apiUrl(`/api/purchases/returns/${returnId}`));
+            if (res.ok) {
+                const data = await res.json();
+                setSelectedDebitNote(data);
+            } else {
+                showAlert('Failed to load Debit Note details.', 'error');
+                setDebitNoteModalOpen(false);
+            }
+        } catch (err) {
+            showAlert('Error loading Debit Note: ' + err.message, 'error');
+            setDebitNoteModalOpen(false);
+        } finally {
+            setLoadingDebitNote(false);
+        }
+    };
+
+    // Print Debit Note (Clean A4 Print Window)
+    const handlePrintDebitNote = (dn) => {
+        if (!dn) return;
+        const rowsHtml = (dn.items || []).map((it, i) => `
+            <tr>
+                <td style="padding:8px;border:1px solid #d1d5db;text-align:center;">${i + 1}</td>
+                <td style="padding:8px;border:1px solid #d1d5db;"><strong>${it.product_name}</strong> (${it.variant_name || 'Standard'})</td>
+                <td style="padding:8px;border:1px solid #d1d5db;text-align:center;">${it.packaging_name || '-'}</td>
+                <td style="padding:8px;border:1px solid #d1d5db;text-align:center;font-weight:700;">${it.quantity}</td>
+                <td style="padding:8px;border:1px solid #d1d5db;text-align:right;">Rs. ${Number(it.return_price || 0).toLocaleString()}</td>
+                <td style="padding:8px;border:1px solid #d1d5db;text-align:right;font-weight:700;">Rs. ${Math.round((Number(it.quantity) || 0) * (Number(it.return_price) || 0)).toLocaleString()}</td>
+            </tr>
+        `).join('');
+        const html = `<!doctype html><html><head><title>Debit Note ${dn.debit_note_no}</title>
+            <style>body{font-family:Arial,sans-serif;padding:24px;color:#111}table{width:100%;border-collapse:collapse;margin-top:16px}@media print{button{display:none}}</style>
+            </head><body>
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0B3B7B;padding-bottom:12px;">
+                <div>
+                    <h2 style="margin:0;color:#0B3B7B;">PURCHASE RETURN / DEBIT NOTE</h2>
+                    <div style="font-size:12px;color:#555;margin-top:4px;">Hilal Foods Solutions • Wholesale Distribution</div>
+                </div>
+                <div style="text-align:right;font-size:12px;">
+                    <div style="font-size:16px;font-weight:800;color:#b91c1c;">${dn.debit_note_no}</div>
+                    <div>Date: ${dn.created_at ? String(dn.created_at).slice(0, 16) : '-'}</div>
+                    <div>Status: <strong>${String(dn.status || 'posted').toUpperCase()}</strong></div>
+                </div>
+            </div>
+            <div style="display:flex;justify-content:space-between;margin-top:14px;font-size:12px;">
+                <div>
+                    <div><strong>Supplier:</strong> ${dn.supplier_name || '-'} ${dn.company_name ? `(${dn.company_name})` : ''}</div>
+                    <div><strong>Phone:</strong> ${dn.supplier_phone || '-'}</div>
+                    <div><strong>Address:</strong> ${dn.supplier_address || '-'}</div>
+                </div>
+                <div style="text-align:right;">
+                    <div><strong>Original Bill #:</strong> ${dn.original_invoice_no || (dn.purchase_id ? `PUR-#${dn.purchase_id}` : 'General Return')}</div>
+                    <div><strong>Settlement:</strong> ${dn.refund_method === 'cash' ? 'Cash Refund Received' : 'Supplier Khata Credit'}</div>
+                    <div><strong>Processed By:</strong> ${dn.cashier_name || 'Admin'}</div>
+                </div>
+            </div>
+            <table>
+                <thead>
+                    <tr style="background:#f3f4f6;font-size:12px;">
+                        <th style="padding:8px;border:1px solid #d1d5db;">#</th>
+                        <th style="padding:8px;border:1px solid #d1d5db;text-align:left;">Product</th>
+                        <th style="padding:8px;border:1px solid #d1d5db;">Unit</th>
+                        <th style="padding:8px;border:1px solid #d1d5db;">Qty</th>
+                        <th style="padding:8px;border:1px solid #d1d5db;text-align:right;">Rate</th>
+                        <th style="padding:8px;border:1px solid #d1d5db;text-align:right;">Line Total</th>
+                    </tr>
+                </thead>
+                <tbody style="font-size:12px;">${rowsHtml}</tbody>
+            </table>
+            <div style="margin-top:16px;display:flex;justify-content:space-between;align-items:flex-end;">
+                <div style="font-size:12px;color:#444;max-width:60%;"><strong>Remarks:</strong> ${dn.remarks || '-'}</div>
+                <div style="text-align:right;font-size:15px;font-weight:800;color:#b91c1c;">
+                    Total Debit Note Value: Rs. ${Math.round(Number(dn.total_amount || 0)).toLocaleString()}
+                </div>
+            </div>
+            <script>window.onload=function(){window.print();}</script>
+            </body></html>`;
+        const w = window.open('', '_blank', 'width=850,height=700');
+        if (w) { w.document.write(html); w.document.close(); }
+    };
+
+    // Admin-only Void Purchase Return
+    const handleConfirmVoidReturn = async () => {
+        if (!voidReturnTarget || !isAdmin || voidingReturn) return;
+        setVoidingReturn(true);
+        try {
+            const res = await fetch(apiUrl(`/api/purchases/returns/${voidReturnTarget.id}/void`), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ reason: voidReturnReason.trim() || 'Voided by administrator' })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Failed to void Debit Note');
+            setVoidReturnTarget(null);
+            setVoidReturnReason('');
+            setDebitNoteModalOpen(false);
+            await Promise.all([fetchPurchases(), fetchPurchaseReturns(), fetchSuppliers(), fetchProducts()]);
+            showAlert(data.message || 'Debit Note voided and reversed.', 'success', 'Debit Note Voided');
+        } catch (err) {
+            showAlert(err.message || 'Failed to void Debit Note', 'error', 'Void Error');
+        } finally {
+            setVoidingReturn(false);
         }
     };
 
@@ -798,7 +1127,135 @@ export default function PurchasesPage() {
                 </div>
             </div>
 
-            {/* Purchases & Bills Table */}
+            {/* Section Tabs: Purchase Bills vs Purchase Returns (Debit Notes) */}
+            <div className="flex items-center gap-2 border-b border-gray-200">
+                <button
+                    type="button"
+                    onClick={() => setActiveTab('bills')}
+                    className={`px-4 py-2.5 text-xs font-bold border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
+                        activeTab === 'bills'
+                            ? 'border-[#0B3B7B] text-[#0B3B7B]'
+                            : 'border-transparent text-gray-500 hover:text-gray-800'
+                    }`}
+                >
+                    <IconBill className="w-3.5 h-3.5" />
+                    <span>Purchase Bills ({filteredPurchases.length})</span>
+                </button>
+                <button
+                    type="button"
+                    onClick={() => setActiveTab('returns')}
+                    className={`px-4 py-2.5 text-xs font-bold border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
+                        activeTab === 'returns'
+                            ? 'border-rose-600 text-rose-700'
+                            : 'border-transparent text-gray-500 hover:text-gray-800'
+                    }`}
+                >
+                    <IconReturn className="w-3.5 h-3.5" />
+                    <span>Purchase Returns / Debit Notes ({purchaseReturns.length})</span>
+                </button>
+            </div>
+
+            {activeTab === 'returns' ? (
+                <div className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden">
+                    {purchaseReturns.length === 0 ? (
+                        <div className="text-center py-16 space-y-2">
+                            <IconReturn className="w-10 h-10 text-gray-300 mx-auto" />
+                            <div className="text-sm font-bold text-gray-700">No Purchase Returns Recorded Yet</div>
+                            <p className="text-xs text-gray-400">Use the Return button on any Purchase Bill to issue a Debit Note.</p>
+                        </div>
+                    ) : (
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs border-collapse">
+                                <thead>
+                                    <tr className="bg-gray-50 border-b border-gray-200 text-gray-600 font-bold uppercase text-[10px] tracking-wider">
+                                        <th className="p-3">Debit Note #</th>
+                                        <th className="p-3">Date</th>
+                                        <th className="p-3">Supplier</th>
+                                        <th className="p-3">Original Bill</th>
+                                        <th className="p-3 text-center">Settlement</th>
+                                        <th className="p-3 text-right">Return Value</th>
+                                        <th className="p-3 text-center">Status</th>
+                                        <th className="p-3 text-center">Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-gray-100">
+                                    {purchaseReturns.map((ret) => {
+                                        const isVoid = ret.status === 'void';
+                                        return (
+                                            <tr key={ret.id} className={isVoid ? 'bg-gray-50/70 opacity-70' : 'hover:bg-slate-50'}>
+                                                <td className="p-3 font-black font-mono text-rose-700">{ret.debit_note_no || `DN-${String(ret.id).padStart(5, '0')}`}</td>
+                                                <td className="p-3 font-mono text-[11px] text-gray-600">{ret.created_at ? String(ret.created_at).slice(0, 16) : '-'}</td>
+                                                <td className="p-3">
+                                                    <div className="font-bold text-gray-900">{ret.supplier_name || '-'}</div>
+                                                    <div className="text-[10px] text-gray-400">{ret.company_name || 'Vendor'}</div>
+                                                </td>
+                                                <td className="p-3 font-mono text-[#0B3B7B] font-bold">
+                                                    {ret.original_invoice_no || (ret.purchase_id ? `PUR-#${ret.purchase_id}` : 'General')}
+                                                </td>
+                                                <td className="p-3 text-center">
+                                                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                                        ret.refund_method === 'cash'
+                                                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                                            : 'bg-blue-50 text-[#0B3B7B] border border-blue-200'
+                                                    }`}>
+                                                        {ret.refund_method === 'cash' ? 'Cash Refund' : 'Khata Credit'}
+                                                    </span>
+                                                </td>
+                                                <td className="p-3 text-right font-black font-mono text-rose-700">
+                                                    Rs. {Math.round(Number(ret.total_amount || 0)).toLocaleString()}
+                                                </td>
+                                                <td className="p-3 text-center">
+                                                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                                        isVoid
+                                                            ? 'bg-gray-200 text-gray-600'
+                                                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                                    }`}>
+                                                        {isVoid ? 'VOIDED' : 'POSTED'}
+                                                    </span>
+                                                </td>
+                                                <td className="p-3 text-center">
+                                                    <div className="flex items-center justify-center gap-1.5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleViewDebitNote(ret.id)}
+                                                            className="px-2.5 py-1 rounded-lg text-xs font-bold bg-[#0B3B7B] hover:bg-[#072B5C] text-white inline-flex items-center gap-1 cursor-pointer"
+                                                        >
+                                                            <IconEye className="w-3.5 h-3.5" />
+                                                            <span>Debit Note</span>
+                                                        </button>
+                                                        {isAdmin && !isVoid && (
+                                                            <>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleOpenEditReturn(ret)}
+                                                                    title="Edit Debit Note (Admin)"
+                                                                    className="px-2.5 py-1 rounded-lg text-xs font-bold border border-blue-200 text-[#0B3B7B] hover:bg-blue-50 inline-flex items-center gap-1 cursor-pointer"
+                                                                >
+                                                                    <IconEdit className="w-3.5 h-3.5" />
+                                                                    <span>Edit</span>
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => { setVoidReturnTarget(ret); setVoidReturnReason(''); }}
+                                                                    title="Void & Reverse Debit Note (Admin)"
+                                                                    className="px-2.5 py-1 rounded-lg text-xs font-bold border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                                                >
+                                                                    Void
+                                                                </button>
+                                                            </>
+                                                        )}
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </div>
+            ) : (
+            /* Purchases & Bills Table */
             <div className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden">
                 {loading ? (
                     <div className="py-16 text-center text-gray-400 text-xs flex items-center justify-center gap-2">
@@ -877,7 +1334,12 @@ export default function PurchasesPage() {
                                                 </span>
                                             </td>
                                             <td className="p-3 text-right font-extrabold text-gray-900 font-mono">
-                                                Rs. {Number(p.net_amount || 0).toLocaleString()}
+                                                <div>Rs. {Number(p.net_amount || 0).toLocaleString()}</div>
+                                                {Number(p.returned_amount || 0) > 0 && (
+                                                    <div className="text-[10px] font-bold text-amber-700">
+                                                        Returned: -Rs. {Math.round(Number(p.returned_amount)).toLocaleString()}
+                                                    </div>
+                                                )}
                                             </td>
                                             <td className="p-3 text-right font-bold text-emerald-700 font-mono">
                                                 Rs. {Number(p.amount_paid || 0).toLocaleString()}
@@ -914,6 +1376,42 @@ export default function PurchasesPage() {
                                                         <IconReturn className="w-3.5 h-3.5" />
                                                         <span>Return</span>
                                                     </button>
+                                                    {isAdmin && (
+                                                        <div className="relative group/purmenu inline-block">
+                                                            <button
+                                                                type="button"
+                                                                className="p-1.5 rounded-lg border border-gray-200 bg-gray-50 hover:bg-gray-200 text-gray-500 hover:text-gray-900 transition-all cursor-pointer flex items-center justify-center shadow-2xs"
+                                                                title="Admin Options (Edit / Delete)"
+                                                            >
+                                                                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
+                                                                    <circle cx="12" cy="5" r="2" />
+                                                                    <circle cx="12" cy="12" r="2" />
+                                                                    <circle cx="12" cy="19" r="2" />
+                                                                </svg>
+                                                            </button>
+                                                            <div className="invisible opacity-0 group-hover/purmenu:visible group-hover/purmenu:opacity-100 focus-within:visible focus-within:opacity-100 transition-all duration-150 absolute right-0 top-full pt-1 z-40 min-w-[140px]">
+                                                                <div className="bg-white rounded-xl border border-gray-200 shadow-lg py-1 text-left">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleOpenEditPurchase(p)}
+                                                                        className="w-full px-3 py-1.5 text-xs font-bold text-gray-700 hover:bg-blue-50 hover:text-[#0B3B7B] flex items-center gap-2 cursor-pointer"
+                                                                    >
+                                                                        <IconEdit className="w-3.5 h-3.5 text-[#0B3B7B]" />
+                                                                        <span>Edit Bill</span>
+                                                                    </button>
+                                                                    <div className="my-0.5 border-t border-gray-100" />
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setDeletePurchaseTarget(p)}
+                                                                        className="w-full px-3 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                                                                    >
+                                                                        <IconTrash className="w-3.5 h-3.5 text-rose-600" />
+                                                                        <span>Delete Bill</span>
+                                                                    </button>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    )}
                                                 </div>
                                             </td>
                                         </tr>
@@ -924,6 +1422,7 @@ export default function PurchasesPage() {
                     </div>
                 )}
             </div>
+            )}
 
             {/* ───────────────────────────────────────────────────────────── */}
             {/* MODAL 1: CREATE WHOLESALE PURCHASE BILL                        */}
@@ -939,7 +1438,7 @@ export default function PurchasesPage() {
                             <div>
                                 <h3 className="font-black text-gray-900 text-base sm:text-lg flex items-center gap-2">
                                     <IconBill className="w-5 h-5 text-[#0B3B7B]" />
-                                    <span>Create Wholesale Purchase Bill</span>
+                                    <span>{editingPurchaseId ? 'Edit Wholesale Purchase Bill (Admin)' : 'Create Wholesale Purchase Bill'}</span>
                                 </h3>
                                 <p className="text-xs text-gray-500">
                                     Inward stock into warehouse inventory, auto-update supplier ledger & payables
@@ -1361,7 +1860,12 @@ export default function PurchasesPage() {
                                                             </span>
                                                         </td>
                                                         <td className="p-2.5 text-center font-black">
-                                                            {it.quantity}
+                                                            <div>{it.quantity}</div>
+                                                            {Number(it.returned_quantity || 0) > 0 && (
+                                                                <div className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 mt-0.5 inline-block">
+                                                                    Returned: {it.returned_quantity}
+                                                                </div>
+                                                            )}
                                                         </td>
                                                         <td className="p-2.5 text-right font-mono text-gray-700">
                                                             Rs. {Number(it.purchase_price || 0).toLocaleString()}
@@ -1374,6 +1878,43 @@ export default function PurchasesPage() {
                                             </tbody>
                                         </table>
                                     </div>
+
+                                    {/* Returned Items / Debit Notes Applied */}
+                                    {Array.isArray(selectedPurchaseDetail.returns) && selectedPurchaseDetail.returns.length > 0 && (
+                                        <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-3 space-y-2 text-xs">
+                                            <div className="flex items-center justify-between font-black text-amber-900">
+                                                <span className="flex items-center gap-1.5">
+                                                    <IconReturn className="w-3.5 h-3.5 text-amber-700" />
+                                                    <span>Returned Items / Debit Notes ({selectedPurchaseDetail.returns.length})</span>
+                                                </span>
+                                                <span className="font-mono text-rose-700">
+                                                    -Rs. {Math.round(Number(selectedPurchaseDetail.total_returned_amount || 0)).toLocaleString()}
+                                                </span>
+                                            </div>
+                                            <div className="space-y-1.5">
+                                                {selectedPurchaseDetail.returns.map((ret) => (
+                                                    <div key={ret.id} className="bg-white/90 border border-amber-200/80 rounded-xl p-2 space-y-1">
+                                                        <div className="flex items-center justify-between text-[11px]">
+                                                            <span className="font-mono font-black text-rose-700">{ret.debit_note_no}</span>
+                                                            <span className="text-gray-500">
+                                                                {ret.refund_method === 'cash' ? 'Cash Refund' : 'Khata Credit'} • {String(ret.created_at || '').slice(0, 10)}
+                                                            </span>
+                                                        </div>
+                                                        {(ret.items || []).map((ri, rIdx) => (
+                                                            <div key={rIdx} className="flex items-center justify-between text-[11px] text-gray-700">
+                                                                <span>
+                                                                    <strong>{ri.product_name}</strong> ({ri.packaging_name || 'Unit'}) × <strong>{ri.quantity}</strong> @ Rs. {Number(ri.return_price || 0).toLocaleString()}
+                                                                </span>
+                                                                <span className="font-mono font-bold text-rose-700">
+                                                                    -Rs. {Math.round((Number(ri.quantity) || 0) * (Number(ri.return_price) || 0)).toLocaleString()}
+                                                                </span>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
 
                                     {/* Financial Breakdown */}
                                     <div className="bg-slate-50 p-3.5 rounded-2xl border border-gray-200 space-y-1.5 font-mono text-xs">
@@ -1401,6 +1942,12 @@ export default function PurchasesPage() {
                                             <span>Amount Paid ({selectedPurchaseDetail.payment_method || 'cash'}):</span>
                                             <span>Rs. {Number(selectedPurchaseDetail.amount_paid || 0).toLocaleString()}</span>
                                         </div>
+                                        {Number(selectedPurchaseDetail.total_returned_amount || 0) > 0 && (
+                                            <div className="flex justify-between text-amber-800 font-bold">
+                                                <span>Less Purchase Returns:</span>
+                                                <span>-Rs. {Math.round(Number(selectedPurchaseDetail.total_returned_amount)).toLocaleString()}</span>
+                                            </div>
+                                        )}
                                         <div className="flex justify-between text-rose-600 font-extrabold border-t border-gray-200 pt-1">
                                             <span>Remaining Payable Due:</span>
                                             <span>Rs. {Number(selectedPurchaseDetail.remaining_balance || 0).toLocaleString()}</span>
@@ -1436,15 +1983,15 @@ export default function PurchasesPage() {
             {/* MODAL 3: PURCHASE RETURN TO SUPPLIER                          */}
             {/* ───────────────────────────────────────────────────────────── */}
             {returnModalOpen && (
-                <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+                <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-3 sm:p-4">
                     <form
                         onSubmit={handleSavePurchaseReturn}
-                        className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-rose-200"
+                        className="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl border border-rose-200"
                     >
-                        <div className="flex justify-between items-center border-b pb-3">
+                        <div className="px-5 py-3.5 border-b border-gray-200 flex justify-between items-center shrink-0">
                             <h3 className="font-black text-gray-900 text-base flex items-center gap-2">
                                 <IconReturn className="w-5 h-5 text-rose-600" />
-                                <span>Record Return to Supplier</span>
+                                <span>{editingReturnId ? `Edit Debit Note DN-${String(editingReturnId).padStart(5, '0')} (Admin)` : 'Record Return to Supplier'}</span>
                             </h3>
                             <button
                                 type="button"
@@ -1455,76 +2002,104 @@ export default function PurchasesPage() {
                             </button>
                         </div>
 
-                        <div className="space-y-3 text-xs">
+                        <div className="p-5 space-y-3 text-xs overflow-y-auto flex-1 min-h-0">
                             <div>
-                                <label className="block font-bold text-gray-700 mb-1">Select Supplier *</label>
-                                <select
-                                    value={selectedSupplierForReturn}
-                                    onChange={(e) => setSelectedSupplierForReturn(e.target.value)}
-                                    className="w-full p-2.5 border rounded-xl font-bold bg-white focus:outline-none"
-                                >
-                                    {suppliers.map(s => (
-                                        <option key={s.id} value={s.id}>
-                                            {s.name} ({s.company_name || 'Vendor'})
-                                        </option>
-                                    ))}
-                                </select>
+                                <label className="block font-bold text-gray-700 mb-1">Supplier &amp; Linked Bill</label>
+                                <div className="p-2.5 rounded-xl bg-slate-50 border border-gray-200 flex items-center justify-between text-xs">
+                                    <div>
+                                        <span className="font-bold text-gray-900">
+                                            {suppliers.find(s => Number(s.id) === Number(selectedSupplierForReturn))?.name || returnPurchaseTarget?.supplier_name || 'Supplier'}
+                                        </span>
+                                        {returnPurchaseTarget && (
+                                            <span className="ml-2 font-mono text-[11px] font-bold text-[#0B3B7B]">
+                                                Bill #{returnPurchaseTarget.supplier_invoice_no || returnPurchaseTarget.id}
+                                            </span>
+                                        )}
+                                    </div>
+                                    {returnPurchaseTarget && (
+                                        <span className="text-[11px] font-mono font-bold text-gray-600">
+                                            Bill Due: Rs. {Math.round(Number(returnPurchaseTarget.remaining_balance || 0)).toLocaleString()}
+                                        </span>
+                                    )}
+                                </div>
                             </div>
 
-                            {returnItems.map((item, idx) => (
-                                <div key={idx} className="space-y-2 bg-gray-50 p-3 rounded-2xl border border-gray-200">
-                                    <div>
-                                        <label className="block font-bold text-gray-700 mb-1">Product to Return</label>
-                                        <select
-                                            value={item.variant_id}
-                                            onChange={(e) => {
-                                                const updated = [...returnItems];
-                                                updated[idx].variant_id = parseInt(e.target.value);
-                                                setReturnItems(updated);
-                                            }}
-                                            className="w-full p-2 border rounded-xl bg-white font-semibold text-xs"
-                                        >
-                                            {products.map(p => (
-                                                <option key={p.variant_id} value={p.variant_id}>
-                                                    {p.product_name} ({p.variant_name}) — Stock: {p.current_stock}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-2">
-                                        <div>
-                                            <label className="block font-bold text-gray-700 mb-1">Return Qty</label>
-                                            <input
-                                                type="number"
-                                                min="0.01"
-                                                step="any"
-                                                value={item.quantity}
-                                                onChange={(e) => {
-                                                    const updated = [...returnItems];
-                                                    updated[idx].quantity = parseFloat(e.target.value) || 0;
-                                                    setReturnItems(updated);
-                                                }}
-                                                className="w-full p-2 border rounded-xl bg-white font-bold text-center"
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="block font-bold text-gray-700 mb-1">Return Rate (Rs.)</label>
-                                            <input
-                                                type="number"
-                                                min="0"
-                                                step="any"
-                                                value={item.return_price}
-                                                onChange={(e) => {
-                                                    const updated = [...returnItems];
-                                                    updated[idx].return_price = parseFloat(e.target.value) || 0;
-                                                    setReturnItems(updated);
-                                                }}
-                                                className="w-full p-2 border rounded-xl bg-white font-bold text-right text-rose-700 font-mono"
-                                            />
-                                        </div>
-                                    </div>
+                            {loadingReturnItems ? (
+                                <div className="py-8 text-center text-gray-400 text-xs flex items-center justify-center gap-2">
+                                    <IconSpinner className="w-4 h-4 text-[#0B3B7B]" />
+                                    <span>Loading original purchase bill items...</span>
                                 </div>
-                            ))}
+                            ) : returnItems.length === 0 ? (
+                                <div className="py-6 text-center text-gray-400 text-xs bg-gray-50 rounded-xl border border-gray-200">
+                                    No items found on this purchase bill.
+                                </div>
+                            ) : (
+                                <div className="space-y-2 max-h-[260px] overflow-y-auto pr-1">
+                                    {returnItems.map((item, idx) => {
+                                        const exhausted = item.remaining_returnable_qty <= 0;
+                                        return (
+                                            <div key={item.purchase_item_id || idx} className={`space-y-2 p-3 rounded-2xl border ${exhausted ? 'bg-gray-100/70 border-gray-200 opacity-60' : 'bg-gray-50 border-gray-200'}`}>
+                                                <div className="flex items-start justify-between gap-2">
+                                                    <div>
+                                                        <div className="font-bold text-gray-900 text-xs">
+                                                            {item.product_name} <span className="text-gray-500 font-medium">({item.variant_name || 'Standard'})</span>
+                                                        </div>
+                                                        <div className="text-[10px] text-gray-500 mt-0.5 flex flex-wrap gap-2">
+                                                            <span>Unit: <strong>{item.packaging_name || '-'}</strong></span>
+                                                            <span>Purchased: <strong>{item.original_quantity}</strong></span>
+                                                            {item.returned_quantity > 0 && (
+                                                                <span className="text-amber-700">Already Returned: <strong>{item.returned_quantity}</strong></span>
+                                                            )}
+                                                            <span className="text-[#0B3B7B]">Returnable: <strong>{item.remaining_returnable_qty}</strong></span>
+                                                            <span>Stock: <strong>{item.current_stock}</strong></span>
+                                                        </div>
+                                                    </div>
+                                                    {exhausted && (
+                                                        <span className="px-2 py-0.5 rounded bg-gray-200 text-gray-600 text-[10px] font-bold">Fully Returned</span>
+                                                    )}
+                                                </div>
+                                                <div className="grid grid-cols-2 gap-2">
+                                                    <div>
+                                                        <label className="block font-bold text-gray-700 mb-1">Return Qty (Max {item.remaining_returnable_qty})</label>
+                                                        <input
+                                                            type="number"
+                                                            min="0"
+                                                            max={item.remaining_returnable_qty}
+                                                            step="any"
+                                                            disabled={exhausted}
+                                                            value={item.quantity}
+                                                            onChange={(e) => {
+                                                                const val = parseFloat(e.target.value);
+                                                                const clamped = isNaN(val) ? 0 : Math.min(Math.max(0, val), item.remaining_returnable_qty);
+                                                                const updated = [...returnItems];
+                                                                updated[idx].quantity = clamped;
+                                                                setReturnItems(updated);
+                                                            }}
+                                                            className="w-full p-2 border rounded-xl bg-white font-bold text-center disabled:bg-gray-100"
+                                                        />
+                                                    </div>
+                                                    <div>
+                                                        <label className="block font-bold text-gray-700 mb-1">Return Rate (Rs.)</label>
+                                                        <input
+                                                            type="number"
+                                                            min="0"
+                                                            step="any"
+                                                            disabled={exhausted}
+                                                            value={item.return_price}
+                                                            onChange={(e) => {
+                                                                const updated = [...returnItems];
+                                                                updated[idx].return_price = parseFloat(e.target.value) || 0;
+                                                                setReturnItems(updated);
+                                                            }}
+                                                            className="w-full p-2 border rounded-xl bg-white font-bold text-right text-rose-700 font-mono disabled:bg-gray-100"
+                                                        />
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
 
                             <div>
                                 <label className="block font-bold text-gray-700 mb-1">Remarks</label>
@@ -1637,7 +2212,7 @@ export default function PurchasesPage() {
                             })()}
                         </div>
 
-                        <div className="flex gap-3 pt-2">
+                        <div className="px-5 py-3.5 border-t border-gray-100 bg-gray-50 flex gap-3 shrink-0">
                             <button
                                 type="button"
                                 onClick={() => setReturnModalOpen(false)}
@@ -1651,10 +2226,223 @@ export default function PurchasesPage() {
                                 className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs shadow-md transition-all cursor-pointer flex items-center justify-center gap-1.5"
                             >
                                 <IconReturn className="w-4 h-4" />
-                                <span>{submittingReturn ? 'Processing...' : 'Confirm Return'}</span>
+                                <span>{submittingReturn ? 'Saving...' : (editingReturnId ? 'Update Debit Note' : 'Confirm Return')}</span>
                             </button>
                         </div>
                     </form>
+                </div>
+            )}
+
+            {/* DEBIT NOTE DETAIL & PRINT MODAL */}
+            {debitNoteModalOpen && (
+                <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[105] p-3">
+                    <div className="bg-white rounded-2xl max-w-2xl w-full shadow-2xl border border-gray-200 overflow-hidden max-h-[90vh] flex flex-col">
+                        <div className="p-4 border-b border-gray-200 bg-slate-50 flex items-center justify-between">
+                            <div>
+                                <h3 className="font-black text-gray-900 text-base flex items-center gap-2">
+                                    <IconReturn className="w-4 h-4 text-rose-600" />
+                                    <span>Purchase Return / Debit Note {selectedDebitNote?.debit_note_no || ''}</span>
+                                </h3>
+                                {selectedDebitNote && (
+                                    <p className="text-[11px] text-gray-500 mt-0.5">
+                                        {selectedDebitNote.supplier_name} • Bill: {selectedDebitNote.original_invoice_no || (selectedDebitNote.purchase_id ? `PUR-#${selectedDebitNote.purchase_id}` : 'General')}
+                                    </p>
+                                )}
+                            </div>
+                            <button type="button" onClick={() => setDebitNoteModalOpen(false)} className="text-gray-400 hover:text-gray-700 p-1 cursor-pointer">
+                                <IconClose className="w-5 h-5" />
+                            </button>
+                        </div>
+
+                        <div className="p-4 overflow-y-auto flex-1 space-y-4 text-xs">
+                            {loadingDebitNote || !selectedDebitNote ? (
+                                <div className="py-12 text-center text-gray-400 flex items-center justify-center gap-2">
+                                    <IconSpinner className="w-4 h-4 text-[#0B3B7B]" />
+                                    <span>Loading Debit Note...</span>
+                                </div>
+                            ) : (
+                                <>
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-gray-50 p-3 rounded-xl border border-gray-200">
+                                        <div>
+                                            <div className="text-[10px] text-gray-400 font-bold uppercase">Date</div>
+                                            <div className="font-mono font-bold text-gray-800">{String(selectedDebitNote.created_at || '').slice(0, 16)}</div>
+                                        </div>
+                                        <div>
+                                            <div className="text-[10px] text-gray-400 font-bold uppercase">Settlement</div>
+                                            <div className="font-bold text-gray-800">{selectedDebitNote.refund_method === 'cash' ? 'Cash Refund' : 'Supplier Khata'}</div>
+                                        </div>
+                                        <div>
+                                            <div className="text-[10px] text-gray-400 font-bold uppercase">Status</div>
+                                            <div className={`font-black ${selectedDebitNote.status === 'void' ? 'text-gray-500' : 'text-emerald-700'}`}>
+                                                {String(selectedDebitNote.status || 'posted').toUpperCase()}
+                                            </div>
+                                        </div>
+                                        <div>
+                                            <div className="text-[10px] text-gray-400 font-bold uppercase">Total Value</div>
+                                            <div className="font-black font-mono text-rose-700">Rs. {Math.round(Number(selectedDebitNote.total_amount || 0)).toLocaleString()}</div>
+                                        </div>
+                                    </div>
+
+                                    <div className="border border-gray-200 rounded-xl overflow-hidden">
+                                        <table className="w-full text-left border-collapse">
+                                            <thead>
+                                                <tr className="bg-gray-50 border-b border-gray-200 text-[10px] font-bold text-gray-600 uppercase">
+                                                    <th className="p-2.5">Product</th>
+                                                    <th className="p-2.5 text-center">Unit</th>
+                                                    <th className="p-2.5 text-center">Qty</th>
+                                                    <th className="p-2.5 text-right">Rate</th>
+                                                    <th className="p-2.5 text-right">Line Total</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-gray-100">
+                                                {(selectedDebitNote.items || []).map((it) => (
+                                                    <tr key={it.id}>
+                                                        <td className="p-2.5 font-bold text-gray-800">{it.product_name} <span className="text-gray-400 font-normal">({it.variant_name})</span></td>
+                                                        <td className="p-2.5 text-center text-gray-600">{it.packaging_name}</td>
+                                                        <td className="p-2.5 text-center font-bold font-mono">{it.quantity}</td>
+                                                        <td className="p-2.5 text-right font-mono">Rs. {Number(it.return_price || 0).toLocaleString()}</td>
+                                                        <td className="p-2.5 text-right font-bold font-mono text-rose-700">Rs. {Math.round((Number(it.quantity) || 0) * (Number(it.return_price) || 0)).toLocaleString()}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+
+                                    {selectedDebitNote.remarks && (
+                                        <div className="text-xs text-gray-600 bg-gray-50 p-2.5 rounded-xl border border-gray-200">
+                                            <strong>Remarks:</strong> {selectedDebitNote.remarks}
+                                        </div>
+                                    )}
+                                </>
+                            )}
+                        </div>
+
+                        <div className="p-3.5 border-t border-gray-200 bg-gray-50 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                                {isAdmin && selectedDebitNote && selectedDebitNote.status !== 'void' && (
+                                    <>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleOpenEditReturn(selectedDebitNote)}
+                                            className="px-3.5 py-2 rounded-xl text-xs font-bold border border-blue-200 text-[#0B3B7B] hover:bg-blue-50 inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                            <IconEdit className="w-3.5 h-3.5" />
+                                            <span>Edit</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => { setVoidReturnTarget(selectedDebitNote); setVoidReturnReason(''); }}
+                                            className="px-3.5 py-2 rounded-xl text-xs font-bold border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                        >
+                                            Void &amp; Reverse
+                                        </button>
+                                    </>
+                                )}
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => handlePrintDebitNote(selectedDebitNote)}
+                                    disabled={!selectedDebitNote}
+                                    className="px-4 py-2 rounded-xl text-xs font-bold bg-[#0B3B7B] hover:bg-[#072B5C] text-white inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                    <IconPrinter className="w-3.5 h-3.5" />
+                                    <span>Print Debit Note</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setDebitNoteModalOpen(false)}
+                                    className="px-4 py-2 rounded-xl text-xs font-bold border border-gray-300 text-gray-700 bg-white hover:bg-gray-100 cursor-pointer"
+                                >
+                                    Close
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* ADMIN VOID PURCHASE RETURN MODAL */}
+            {isAdmin && voidReturnTarget && (
+                <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[115] p-3">
+                    <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-rose-200 space-y-4">
+                        <div className="flex items-start gap-3">
+                            <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                                <IconReturn className="w-5 h-5" />
+                            </div>
+                            <div>
+                                <h3 className="font-black text-gray-900 text-base">Void Debit Note {voidReturnTarget.debit_note_no || `DN-${String(voidReturnTarget.id).padStart(5, '0')}`}?</h3>
+                                <p className="text-xs text-gray-600 mt-1">
+                                    This posts a reversing audit transaction (never hard-deletes). Stock will be restored, and supplier balance / bill due / cash refund will be reversed.
+                                </p>
+                            </div>
+                        </div>
+                        <div className="text-xs">
+                            <label className="block font-bold text-gray-700 mb-1">Void Reason *</label>
+                            <input
+                                type="text"
+                                value={voidReturnReason}
+                                onChange={(e) => setVoidReturnReason(e.target.value)}
+                                placeholder="e.g. Entered wrong quantity or wrong bill"
+                                className="w-full p-2.5 border border-gray-200 rounded-xl font-medium focus:outline-none focus:border-rose-500"
+                            />
+                        </div>
+                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+                            <button
+                                type="button"
+                                onClick={() => setVoidReturnTarget(null)}
+                                disabled={voidingReturn}
+                                className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleConfirmVoidReturn}
+                                disabled={voidingReturn}
+                                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                                {voidingReturn ? 'Voiding...' : 'Confirm Void & Reverse'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* ADMIN DELETE PURCHASE CONFIRMATION MODAL */}
+            {isAdmin && deletePurchaseTarget && (
+                <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[110] p-3">
+                    <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-rose-200 space-y-4">
+                        <div className="flex items-start gap-3">
+                            <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                                <IconTrash className="w-5 h-5" />
+                            </div>
+                            <div>
+                                <h3 className="font-black text-gray-900 text-base">Delete Purchase Bill?</h3>
+                                <p className="text-xs text-gray-600 mt-1">
+                                    Deleting <strong>{deletePurchaseTarget.supplier_invoice_no || `PUR-#${deletePurchaseTarget.id}`}</strong> (<strong>Rs. {Number(deletePurchaseTarget.net_amount || 0).toLocaleString()}</strong>) will remove inward stock and reverse the supplier&apos;s balance &amp; ledger entry.
+                                </p>
+                            </div>
+                        </div>
+                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+                            <button
+                                type="button"
+                                onClick={() => setDeletePurchaseTarget(null)}
+                                disabled={deletingPurchase}
+                                className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleConfirmDeletePurchase}
+                                disabled={deletingPurchase}
+                                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-2xs cursor-pointer disabled:opacity-50"
+                            >
+                                {deletingPurchase ? 'Deleting...' : 'Yes, Delete Bill'}
+                            </button>
+                        </div>
+                    </div>
                 </div>
             )}
 

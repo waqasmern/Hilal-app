@@ -23,9 +23,11 @@ const appDataDir = path.join(userDataPath, 'HilalWholesalerShop');
 if (!fs.existsSync(appDataDir)) {
     fs.mkdirSync(appDataDir, { recursive: true });
 }
-const dbPath = (fs.existsSync(path.join(appDataDir, 'wholesale.db')) || !fs.existsSync(path.join(__dirname, 'wholesale.db')))
-    ? path.join(appDataDir, 'wholesale.db')
-    : path.join(__dirname, 'wholesale.db');
+const dbPath = process.env.TEST_DB_PATH
+    ? process.env.TEST_DB_PATH
+    : ((fs.existsSync(path.join(appDataDir, 'wholesale.db')) || !fs.existsSync(path.join(__dirname, 'wholesale.db')))
+        ? path.join(appDataDir, 'wholesale.db')
+        : path.join(__dirname, 'wholesale.db'));
 
 const db = new sqlite3.Database(dbPath, (err) => {
     if (err) {
@@ -567,7 +569,7 @@ function initializeDatabase() {
             db.run(`
                 UPDATE stock_movements 
                 SET quantity_delta = CASE 
-                    WHEN movement_type IN ('PURCHASE', 'OPENING_STOCK', 'RESTOCK', 'RETURN') THEN ABS(COALESCE(equivalent_qty, quantity, 0))
+                    WHEN movement_type IN ('PURCHASE', 'OPENING_STOCK', 'RESTOCK', 'RETURN', 'PURCHASE_RETURN_VOID') THEN ABS(COALESCE(equivalent_qty, quantity, 0))
                     WHEN movement_type = 'SALE_RETURN' AND (LOWER(COALESCE(notes, '')) LIKE '%damage%' OR LOWER(COALESCE(notes, '')) LIKE '%scrap%' OR LOWER(COALESCE(notes, '')) LIKE '%quarantin%') THEN 0
                     WHEN movement_type = 'SALE_RETURN' THEN ABS(COALESCE(equivalent_qty, quantity, 0))
                     WHEN movement_type IN ('SALE', 'DAMAGE', 'PURCHASE_RETURN', 'LOSS') THEN -ABS(COALESCE(equivalent_qty, quantity, 0))
@@ -891,6 +893,42 @@ async function runVersionedMigrations(targetDb) {
             up: async () => {
                 await dbRun(`UPDATE product_variants SET current_stock = 0 WHERE current_stock < 0`);
                 await dbRun(`UPDATE inventory_stock SET quantity = 0 WHERE quantity < 0`);
+            }
+        },
+        {
+            version: 4,
+            name: 'purchase_returns_audit_and_accounting',
+            up: async () => {
+                await ensureColumn('purchase_returns', 'status', "TEXT DEFAULT 'posted'");
+                await ensureColumn('purchase_returns', 'voided_at', 'DATETIME');
+                await ensureColumn('purchase_returns', 'voided_by', 'INTEGER');
+                await ensureColumn('purchase_returns', 'void_reason', 'TEXT');
+                await ensureColumn('purchase_returns', 'client_request_id', 'TEXT');
+                await ensureColumn('purchase_returns', 'applied_purchase_reduction', 'REAL DEFAULT 0');
+
+                await ensureColumn('purchase_return_items', 'purchase_item_id', 'INTEGER');
+                await ensureColumn('purchase_return_items', 'equivalent_qty', 'REAL');
+
+                await ensureColumn('supplier_ledger', 'return_id', 'INTEGER');
+                await ensureColumn('supplier_ledger', 'refund_method', 'TEXT');
+
+                await dbRun(`
+                    CREATE TABLE IF NOT EXISTS purchase_return_allocations (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        purchase_return_id INTEGER NOT NULL,
+                        purchase_id INTEGER NOT NULL,
+                        amount REAL NOT NULL,
+                        created_at DATETIME DEFAULT (datetime('now', 'localtime')),
+                        FOREIGN KEY (purchase_return_id) REFERENCES purchase_returns(id) ON DELETE CASCADE,
+                        FOREIGN KEY (purchase_id) REFERENCES purchases(id) ON DELETE CASCADE
+                    )
+                `);
+
+                await dbRun(`CREATE UNIQUE INDEX IF NOT EXISTS idx_purchase_returns_client_req ON purchase_returns(client_request_id) WHERE client_request_id IS NOT NULL`);
+                await dbRun(`CREATE INDEX IF NOT EXISTS idx_purchase_returns_purchase_id ON purchase_returns(purchase_id)`);
+                await dbRun(`CREATE INDEX IF NOT EXISTS idx_purchase_returns_supplier_id ON purchase_returns(supplier_id)`);
+                await dbRun(`CREATE INDEX IF NOT EXISTS idx_supplier_ledger_return_id ON supplier_ledger(return_id)`);
+                await dbRun(`CREATE INDEX IF NOT EXISTS idx_purchase_return_alloc_ret ON purchase_return_allocations(purchase_return_id)`);
             }
         }
     ];

@@ -90,10 +90,28 @@ function RootLayoutContent({ children }) {
         if (typeof window !== 'undefined') {
             const token = localStorage.getItem('token');
             const savedUser = localStorage.getItem('user');
-            if (token && savedUser) {
+            if (token && token !== 'null' && token !== 'undefined' && savedUser) {
                 try {
                     dispatch(loginSuccess({ user: JSON.parse(savedUser), token }));
                 } catch (e) { }
+
+                // Verify token once per session so a stale/old-secret token never fails mid-form
+                if (!window.__tokenVerifiedOnce && !isLoginPage) {
+                    window.__tokenVerifiedOnce = true;
+                    fetch(apiUrl('/api/auth/me'), {
+                        headers: { Authorization: `Bearer ${token}` }
+                    }).then((res) => {
+                        if (res.status === 401) {
+                            localStorage.removeItem('token');
+                            localStorage.removeItem('user');
+                            window.__tokenVerifiedOnce = false;
+                            router.replace('/login');
+                        }
+                    }).catch(() => {
+                        // Ignore temporary backend startup network errors
+                        window.__tokenVerifiedOnce = false;
+                    });
+                }
             } else if (!isLoginPage && pathname !== '/') {
                 router.replace('/login');
             }
