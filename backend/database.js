@@ -517,13 +517,10 @@ function initializeDatabase() {
         db.run(`CREATE INDEX IF NOT EXISTS idx_packagings_variant ON product_packagings(variant_id)`);
         db.run(`CREATE UNIQUE INDEX IF NOT EXISTS uq_packagings_var_type ON product_packagings(variant_id, packaging_type_id)`);
 
-        db.run(`CREATE INDEX IF NOT EXISTS idx_sales_created ON sales(created_at)`);
-        db.run(`CREATE INDEX IF NOT EXISTS idx_sales_inv ON sales(invoice_no)`);
-        db.run(`CREATE INDEX IF NOT EXISTS idx_sales_cust ON sales(customer_id)`);
-        db.run(`CREATE INDEX IF NOT EXISTS idx_sales_supp ON sales(supplier_id)`);
-        db.run(`CREATE INDEX IF NOT EXISTS idx_sales_status ON sales(status)`);
+        // Lean sales & sale_items indexes (no duplicates of UNIQUE autoindexes; partial indexes for sparse columns)
+        db.run(`CREATE INDEX IF NOT EXISTS idx_sales_supp ON sales(supplier_id) WHERE supplier_id IS NOT NULL`);
+        db.run(`CREATE INDEX IF NOT EXISTS idx_sales_status ON sales(status) WHERE status != 'completed'`);
         db.run(`CREATE INDEX IF NOT EXISTS idx_sales_cust_rem ON sales(customer_id, remaining_balance)`);
-        db.run(`CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id)`);
         db.run(`CREATE INDEX IF NOT EXISTS idx_sale_items_variant ON sale_items(variant_id)`);
 
         db.run(`CREATE INDEX IF NOT EXISTS idx_purchases_supp ON purchases(supplier_id)`);
@@ -582,11 +579,10 @@ function initializeDatabase() {
         });
         db.run("CREATE UNIQUE INDEX IF NOT EXISTS uq_stock_movements_uuid ON stock_movements(uuid)", () => { });
         db.run("CREATE UNIQUE INDEX IF NOT EXISTS uq_customer_ledger_uuid ON customer_ledger(uuid)", () => { });
-        db.run("CREATE UNIQUE INDEX IF NOT EXISTS uq_sales_uuid ON sales(uuid)", () => { });
         db.run("CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_uuid ON payments(uuid)", () => { });
         db.run("CREATE UNIQUE INDEX IF NOT EXISTS uq_sale_returns_uuid ON sale_returns(uuid)", () => { });
         db.run("CREATE UNIQUE INDEX IF NOT EXISTS uq_purchases_uuid ON purchases(uuid)", () => { });
-        db.run("CREATE INDEX IF NOT EXISTS idx_sales_order_status ON sales(order_status)", () => { });
+        db.run("CREATE INDEX IF NOT EXISTS idx_sales_order_status ON sales(order_status) WHERE order_status != 'COMPLETED'", () => { });
         db.run("UPDATE customers SET phone = mobile WHERE (phone IS NULL OR phone = '') AND mobile IS NOT NULL AND mobile != ''", () => { });
         db.run("UPDATE customers SET mobile = phone WHERE (mobile IS NULL OR mobile = '') AND phone IS NOT NULL AND phone != ''", () => { });
 
@@ -768,7 +764,6 @@ function seedInitialData() {
         `CREATE INDEX IF NOT EXISTS idx_packagings_variant ON product_packagings(variant_id)`,
         `CREATE INDEX IF NOT EXISTS idx_packagings_barcode ON product_packagings(barcode)`,
         `CREATE INDEX IF NOT EXISTS idx_sales_created_status ON sales(created_at, status)`,
-        `CREATE INDEX IF NOT EXISTS idx_sales_invoice_no ON sales(invoice_no)`,
         `CREATE INDEX IF NOT EXISTS idx_sale_items_sale_id ON sale_items(sale_id)`
     ];
     perfIndexes.forEach((sql) => db.run(sql, () => { }));
@@ -929,6 +924,32 @@ async function runVersionedMigrations(targetDb) {
                 await dbRun(`CREATE INDEX IF NOT EXISTS idx_purchase_returns_supplier_id ON purchase_returns(supplier_id)`);
                 await dbRun(`CREATE INDEX IF NOT EXISTS idx_supplier_ledger_return_id ON supplier_ledger(return_id)`);
                 await dbRun(`CREATE INDEX IF NOT EXISTS idx_purchase_return_alloc_ret ON purchase_return_allocations(purchase_return_id)`);
+            }
+        },
+        {
+            version: 5,
+            name: 'optimize_redundant_and_sparse_indexes',
+            up: async () => {
+                // Drop exact duplicate & redundant prefix indexes on sales / sale_items
+                const redundant = [
+                    'uq_sales_uuid',
+                    'idx_sales_invoice_no',
+                    'idx_sales_inv',
+                    'idx_sale_items_sale',
+                    'idx_sales_created',
+                    'idx_sales_cust',
+                    'idx_sales_supp',
+                    'idx_sales_status',
+                    'idx_sales_order_status'
+                ];
+                for (const idx of redundant) {
+                    await dbRun(`DROP INDEX IF EXISTS ${idx}`);
+                }
+                // Recreate sparse/low-cardinality indexes as compact partial indexes
+                await dbRun(`CREATE INDEX IF NOT EXISTS idx_sales_supp ON sales(supplier_id) WHERE supplier_id IS NOT NULL`);
+                await dbRun(`CREATE INDEX IF NOT EXISTS idx_sales_status ON sales(status) WHERE status != 'completed'`);
+                await dbRun(`CREATE INDEX IF NOT EXISTS idx_sales_order_status ON sales(order_status) WHERE order_status != 'COMPLETED'`);
+                await dbRun(`ANALYZE`);
             }
         }
     ];

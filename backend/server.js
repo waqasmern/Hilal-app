@@ -5683,28 +5683,169 @@ app.delete('/api/payments/:id', authenticateToken, requireAdmin, (req, res) => {
 });
 
 app.get('/api/expenses', (req, res) => {
-    db.all(`SELECT * FROM expenses ORDER BY created_at DESC LIMIT 100`, [], (err, rows) => {
-        if (err) return res.status(500).json({ error: err.message });
-        res.json(rows);
-    });
+    const { startDate, endDate, category, payment_method, search, paginate, page, limit } = req.query;
+    const isPaginated = paginate === 'true' || page !== undefined;
+
+    const where = [];
+    const params = [];
+
+    if (startDate && endDate) {
+        where.push(`COALESCE(expense_date, DATE(created_at)) >= ? AND COALESCE(expense_date, DATE(created_at)) <= ?`);
+        params.push(startDate, endDate);
+    } else if (startDate) {
+        where.push(`COALESCE(expense_date, DATE(created_at)) >= ?`);
+        params.push(startDate);
+    } else if (endDate) {
+        where.push(`COALESCE(expense_date, DATE(created_at)) <= ?`);
+        params.push(endDate);
+    }
+
+    if (category && category !== 'all') {
+        where.push(`category = ?`);
+        params.push(category);
+    }
+    if (payment_method && payment_method !== 'all') {
+        where.push(`LOWER(COALESCE(payment_method, 'cash')) = ?`);
+        params.push(String(payment_method).toLowerCase());
+    }
+    if (search && String(search).trim()) {
+        const like = `%${String(search).trim()}%`;
+        where.push(`(description LIKE ? OR category LIKE ?)`);
+        params.push(like, like);
+    }
+
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+
+    if (!isPaginated) {
+        const lim = Math.min(Math.max(parseInt(limit, 10) || 500, 1), 2000);
+        db.all(
+            `SELECT * FROM expenses ${whereSql} ORDER BY COALESCE(expense_date, DATE(created_at)) DESC, id DESC LIMIT ?`,
+            [...params, lim],
+            (err, rows) => {
+                if (err) return res.status(500).json({ error: err.message });
+                res.json(rows || []);
+            }
+        );
+        return;
+    }
+
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const pageLimit = Math.min(200, Math.max(1, parseInt(limit, 10) || 25));
+    const offset = (pageNum - 1) * pageLimit;
+
+    db.get(
+        `SELECT COUNT(*) as total_count,
+                COALESCE(SUM(amount), 0) as total_amount,
+                COALESCE(SUM(CASE WHEN LOWER(COALESCE(payment_method, 'cash')) = 'cash' THEN amount ELSE 0 END), 0) as cash_amount,
+                COALESCE(SUM(CASE WHEN LOWER(COALESCE(payment_method, 'cash')) != 'cash' THEN amount ELSE 0 END), 0) as digital_amount
+         FROM expenses ${whereSql}`,
+        params,
+        (sumErr, summaryRow) => {
+            if (sumErr) return res.status(500).json({ error: sumErr.message });
+
+            db.get(
+                `SELECT category, COALESCE(SUM(amount), 0) as cat_total
+                 FROM expenses ${whereSql}
+                 GROUP BY category
+                 ORDER BY cat_total DESC
+                 LIMIT 1`,
+                params,
+                (topErr, topCatRow) => {
+                    db.all(
+                        `SELECT e.*, u.username as recorded_by
+                         FROM expenses e
+                         LEFT JOIN users u ON e.user_id = u.id
+                         ${whereSql.replace(/\b(expense_date|created_at|category|payment_method|description)\b/g, 'e.$1')}
+                         ORDER BY COALESCE(e.expense_date, DATE(e.created_at)) DESC, e.id DESC
+                         LIMIT ? OFFSET ?`,
+                        [...params, pageLimit, offset],
+                        (rowsErr, rows) => {
+                            if (rowsErr) return res.status(500).json({ error: rowsErr.message });
+                            const total = Number(summaryRow?.total_count || 0);
+                            res.json({
+                                items: rows || [],
+                                total,
+                                page: pageNum,
+                                limit: pageLimit,
+                                totalPages: Math.max(1, Math.ceil(total / pageLimit)),
+                                summary: {
+                                    total_count: total,
+                                    total_amount: Math.round((Number(summaryRow?.total_amount) || 0) * 100) / 100,
+                                    cash_amount: Math.round((Number(summaryRow?.cash_amount) || 0) * 100) / 100,
+                                    digital_amount: Math.round((Number(summaryRow?.digital_amount) || 0) * 100) / 100,
+                                    top_category: topCatRow?.category || 'None',
+                                    top_category_amount: Math.round((Number(topCatRow?.cat_total) || 0) * 100) / 100
+                                }
+                            });
+                        }
+                    );
+                }
+            );
+        }
+    );
 });
 
 app.post('/api/expenses', authenticateToken, (req, res) => {
     const { category, amount, description, payment_method, expense_date } = req.body;
-    if (!amount || !description) return res.status(400).json({ error: 'Amount and description required' });
+    const amtNum = parseFloat(amount);
+    if (!(amtNum > 0) || !description) return res.status(400).json({ error: 'Valid positive amount and description required' });
+
+    const cleanMethod = String(payment_method || 'cash').toLowerCase();
+    const expDate = expense_date || getLocalDate();
+    const nowTime = getLocalNow();
 
     db.run(
-        `INSERT INTO expenses(uuid, category, amount, description, payment_method, expense_date, user_id)
-VALUES(?, ?, ?, ?, ?, ?, ?)`,
-        [generateUUID(), category || 'Other', amount, description, payment_method || 'cash', expense_date || getLocalDate(), req.user.id],
+        `INSERT INTO expenses(uuid, category, amount, description, payment_method, expense_date, user_id, created_at)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+        [generateUUID(), category || 'Other', amtNum, String(description).trim(), cleanMethod, expDate, req.user.id, nowTime],
         function (err) {
             if (err) return res.status(500).json({ error: err.message });
-            if ((payment_method || 'cash') === 'cash') {
-                db.run(`UPDATE cash_registers SET expenses = expenses + ? WHERE user_id = ? AND status = 'open'`, [amount, req.user.id]);
+            if (cleanMethod === 'cash') {
+                db.run(`UPDATE cash_registers SET expenses = expenses + ? WHERE user_id = ? AND status = 'open'`, [amtNum, req.user.id]);
             }
+            logAudit(req.user.id, req.user.username, 'CREATE_EXPENSE', 'expenses', this.lastID, `${category || 'Other'}: Rs. ${amtNum} (${cleanMethod})`);
             res.json({ success: true, id: this.lastID });
         }
     );
+});
+
+app.put('/api/expenses/:id', authenticateToken, requireAdmin, (req, res) => {
+    const { id } = req.params;
+    const { category, amount, description, payment_method, expense_date } = req.body;
+    const amtNum = parseFloat(amount);
+    if (!(amtNum > 0) || !description) return res.status(400).json({ error: 'Valid positive amount and description required' });
+
+    db.get(`SELECT * FROM expenses WHERE id = ?`, [id], (err, oldExp) => {
+        if (err) return res.status(500).json({ error: err.message });
+        if (!oldExp) return res.status(404).json({ error: 'Expense not found' });
+
+        const cleanMethod = String(payment_method || oldExp.payment_method || 'cash').toLowerCase();
+        const expDate = expense_date || oldExp.expense_date || getLocalDate();
+
+        db.run(
+            `UPDATE expenses SET category = ?, amount = ?, description = ?, payment_method = ?, expense_date = ? WHERE id = ?`,
+            [category || oldExp.category || 'Other', amtNum, String(description).trim(), cleanMethod, expDate, id],
+            function (updErr) {
+                if (updErr) return res.status(500).json({ error: updErr.message });
+                logAudit(req.user.id, req.user.username, 'EDIT_EXPENSE', 'expenses', id, `Old Rs. ${oldExp.amount} -> New Rs. ${amtNum} (${category || oldExp.category})`);
+                res.json({ success: true, id: Number(id) });
+            }
+        );
+    });
+});
+
+app.delete('/api/expenses/:id', authenticateToken, requireAdmin, (req, res) => {
+    const { id } = req.params;
+    db.get(`SELECT * FROM expenses WHERE id = ?`, [id], (err, oldExp) => {
+        if (err) return res.status(500).json({ error: err.message });
+        if (!oldExp) return res.status(404).json({ error: 'Expense not found' });
+
+        db.run(`DELETE FROM expenses WHERE id = ?`, [id], function (delErr) {
+            if (delErr) return res.status(500).json({ error: delErr.message });
+            logAudit(req.user.id, req.user.username, 'DELETE_EXPENSE', 'expenses', id, `Deleted ${oldExp.category}: Rs. ${oldExp.amount}`);
+            res.json({ success: true });
+        });
+    });
 });
 
 // ─── CASH REGISTER SHIFTS ───────────────────────────────────────────────────

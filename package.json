@@ -73,6 +73,10 @@
       "main.js",
       "package.json",
       "backend/**/*",
+      "!backend/**/*.db*",
+      "!backend/**/*.sqlite*",
+      "!backend/Backups/**/*",
+      "!backend/tests/**/*",
       "node_modules/**/*",
       "frontend/out/**/*"
     ],
@@ -85,7 +89,11 @@
         "from": "backend",
         "to": "backend",
         "filter": [
-          "**/*"
+          "**/*",
+          "!**/*.db*",
+          "!**/*.sqlite*",
+          "!Backups/**/*",
+          "!tests/**/*"
         ]
       }
     ]
