@@ -151,18 +151,25 @@ function getStringWidth(str, font, size) {
 }
 
 function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccounts = [], shopDetails = {}) {
-    let content = '';
+    // Multi-page PDF stream accumulator
+    const pageStreams = [];
+    let currentContent = '';
 
-    const drawLine = (x1, y1, x2, y2, gray, lineWidth) => {
-        content += `${lineWidth || 0.5} w ${gray !== undefined ? gray : 0.7} G ${x1} ${y1} m ${x2} ${y2} l S\n`;
+    const pushCurrentPage = () => {
+        pageStreams.push(currentContent);
+        currentContent = '';
+    };
+
+    const drawLine = (x1, y1, x2, y2, gray = 0.85, width = 0.5) => {
+        currentContent += `${width} w ${gray} ${gray} ${gray} RG ${x1} ${y1} m ${x2} ${y2} l S\n`;
     };
 
     const drawRect = (x, y, w, h, r, g, b) => {
-        content += `${r} ${g} ${b} rg ${x} ${y} ${w} ${h} re f\n`;
+        currentContent += `${r} ${g} ${b} rg ${x} ${y} ${w} ${h} re f\n`;
     };
 
     const text = (x, y, str, font, size, r, g, b) => {
-        content += `BT ${font || '/F1'} ${size || 9} Tf ${r !== undefined ? r : 0.1} ${g !== undefined ? g : 0.1} ${b !== undefined ? b : 0.1} rg ${x} ${y} Td (${escapePdf(str)}) Tj ET\n`;
+        currentContent += `BT ${font || '/F1'} ${size || 9} Tf ${r !== undefined ? r : 0.1} ${g !== undefined ? g : 0.1} ${b !== undefined ? b : 0.1} rg ${x} ${y} Td (${escapePdf(str)}) Tj ET\n`;
     };
 
     const textRight = (rightX, y, str, font, size, r, g, b) => {
@@ -170,6 +177,34 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
         const w = getStringWidth(s, font || '/F1', size || 8);
         const startX = Math.round(rightX - w);
         text(startX, y, s, font, size, r, g, b);
+    };
+
+    // Word-wrap helper so long Details / Transaction descriptions stay crisp and never overlap columns
+    const wrapText = (rawStr, maxWidthPt, font = '/F1', size = 9, maxLines = 4) => {
+        const cleaned = String(rawStr || '').replace(/\s+/g, ' ').trim();
+        if (!cleaned) return [''];
+        const words = cleaned.split(' ');
+        const lines = [];
+        let line = '';
+        for (const word of words) {
+            const candidate = line ? `${line} ${word}` : word;
+            if (getStringWidth(candidate, font, size) <= maxWidthPt) {
+                line = candidate;
+            } else {
+                if (line) {
+                    lines.push(line);
+                    if (lines.length >= maxLines) break;
+                }
+                // Hard-truncate single overlong token if needed
+                let tok = word;
+                while (tok.length > 3 && getStringWidth(tok, font, size) > maxWidthPt) {
+                    tok = tok.slice(0, -1);
+                }
+                line = tok;
+            }
+        }
+        if (line && lines.length < maxLines) lines.push(line);
+        return lines.length > 0 ? lines : [''];
     };
 
     // Calculate Summary Metrics
@@ -284,24 +319,31 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
 
     y = Math.min(leftY - 10, rightY - 18);
 
-    // 2. STATEMENT OF ACCOUNT TABLE (Matching the Image)
-    // Dark Header Bar
-    const headerH = 22;
-    drawRect(36, y - headerH, 523, headerH, 0.22, 0.22, 0.22); // Charcoal / Dark Gray as in image
+    // 2. STATEMENT OF ACCOUNT TABLE (Multi-page, crisp clear rows, NO Account Summary box)
+    const headerH = 24;
+    const BOTTOM_MARGIN = 62;
 
-    text(42, y - 15, 'Date', '/F2', 10.5, 1, 1, 1);
-    text(108, y - 15, 'Transactions', '/F2', 10.5, 1, 1, 1);
-    text(204, y - 15, 'Details', '/F2', 10.5, 1, 1, 1);
-    textRight(395, y - 15, 'Amount', '/F2', 10.5, 1, 1, 1);
-    textRight(475, y - 15, 'Payments', '/F2', 10.5, 1, 1, 1);
-    textRight(554, y - 15, 'Balance', '/F2', 10.5, 1, 1, 1);
+    const drawTableHeader = (topY) => {
+        drawRect(36, topY - headerH, 523, headerH, 0.20, 0.22, 0.25); // Crisp dark charcoal header
+        text(42, topY - 15.5, 'Date', '/F2', 9.5, 1, 1, 1);
+        text(108, topY - 15.5, 'Transactions', '/F2', 9.5, 1, 1, 1);
+        text(196, topY - 15.5, 'Details', '/F2', 9.5, 1, 1, 1);
+        textRight(418, topY - 15.5, 'Amount', '/F2', 9.5, 1, 1, 1);
+        textRight(486, topY - 15.5, 'Payments', '/F2', 9.5, 1, 1, 1);
+        textRight(553, topY - 15.5, 'Balance', '/F2', 9.5, 1, 1, 1);
+        return topY - headerH;
+    };
 
-    y -= headerH;
+    const startNewPageWithHeader = () => {
+        pushCurrentPage();
+        return drawTableHeader(804);
+    };
 
-    // Table Rows
+    y = drawTableHeader(y);
+
+    // Table Rows — renders ALL rows cleanly across as many A4 pages as needed
     let runningCalc = 0;
-    const maxRows = 26;
-    const rowsToRender = (ledgerEntries || []).slice(0, maxRows);
+    const rowsToRender = Array.isArray(ledgerEntries) ? ledgerEntries : [];
 
     rowsToRender.forEach((row, idx) => {
         const amt = parseFloat(row.amount) || 0;
@@ -309,19 +351,13 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
         if (row.type === 'charge' || row.type === 'opening_balance') runningCalc += amt;
         else if (row.type === 'payment' || (row.type === 'return' && !isCashRefund)) runningCalc -= amt;
 
-        const rowH = 19.5;
-        // Subtle zebra striping
-        if (idx % 2 === 1) {
-            drawRect(36, y - rowH, 523, rowH, 0.96, 0.96, 0.97);
-        }
-
         const dateStr = formatPdfDate(row.payment_date || row.created_at);
         let transType = 'Invoice';
         let amountCol = '-';
         let paymentsCol = '-';
 
         if (row.type === 'opening_balance') {
-            transType = '***Opening Balance***';
+            transType = 'Opening Balance';
             amountCol = formatMoney(amt);
         } else if (row.type === 'charge') {
             transType = 'Invoice';
@@ -339,48 +375,78 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
             }
         }
 
-        const desc = (row.description || (row.type === 'charge' ? `Wholesale Invoice #${row.sale_id || ''}` : '')).substring(0, 27);
+        const rawDesc = String(row.description || (row.type === 'charge' ? `Invoice #${row.sale_id || ''}` : ''))
+            .replace(/\bWholesale\s+/gi, '')
+            .trim();
+        const transLines = wrapText(transType, 82, '/F1', 9, 2);
+        const descLines = wrapText(rawDesc, 152, '/F1', 8.8, 4);
+        const lineCount = Math.max(1, transLines.length, descLines.length);
+        const lineHeight = 12;
+        const rowH = Math.max(25, (lineCount * lineHeight) + 12);
+
+        // Automatic page break before drawing row if it won't fit cleanly
+        if (y - rowH < BOTTOM_MARGIN) {
+            y = startNewPageWithHeader();
+        }
+
+        // Clean alternating subtle stripe
+        if (idx % 2 === 1) {
+            drawRect(36, y - rowH, 523, rowH, 0.965, 0.97, 0.98);
+        }
+
+        const firstLineY = y - 15;
         const balVal = row.running_balance !== undefined ? row.running_balance : runningCalc;
         const balStr = formatMoney(balVal);
 
-        text(42, y - 13.5, dateStr, '/F1', 10, 0.2, 0.2, 0.2);
-        text(108, y - 13.5, transType, '/F1', 10, 0.12, 0.12, 0.12);
-        text(204, y - 13.5, desc, '/F1', 9.5, 0.3, 0.3, 0.3);
+        text(42, firstLineY, dateStr, '/F1', 9, 0.18, 0.18, 0.18);
+        transLines.forEach((tl, li) => {
+            text(108, firstLineY - (li * lineHeight), tl, '/F1', 9, 0.12, 0.12, 0.12);
+        });
+        descLines.forEach((dl, li) => {
+            text(196, firstLineY - (li * lineHeight), dl, '/F1', 8.8, 0.28, 0.28, 0.28);
+        });
 
-        textRight(395, y - 13.5, amountCol, '/F1', 10, 0.12, 0.12, 0.12);
-        textRight(475, y - 13.5, paymentsCol, '/F1', 10, 0.12, 0.12, 0.12);
-        textRight(554, y - 13.5, balStr, '/F2', 10, 0.08, 0.08, 0.08);
+        textRight(418, firstLineY, amountCol, '/F1', 9.2, 0.12, 0.12, 0.12);
+        textRight(486, firstLineY, paymentsCol, '/F1', 9.2, 0.12, 0.12, 0.12);
+        textRight(553, firstLineY, balStr, '/F2', 9.2, 0.08, 0.08, 0.08);
 
-        drawLine(36, y - rowH, 559, y - rowH, 0.90, 0.3);
+        drawLine(36, y - rowH, 559, y - rowH, 0.87, 0.45);
         y -= rowH;
     });
 
-    if (ledgerEntries.length === 0) {
-        drawRect(36, y - 28, 523, 28, 0.99, 0.99, 0.99);
-        text(190, y - 18, 'No transactions recorded for this account.', '/F1', 10, 0.5, 0.5, 0.5);
-        y -= 28;
+    if (rowsToRender.length === 0) {
+        drawRect(36, y - 30, 523, 30, 0.99, 0.99, 0.99);
+        text(190, y - 19, 'No transactions recorded for this account.', '/F1', 10, 0.5, 0.5, 0.5);
+        y -= 30;
     }
 
     const showTotalSummary = !(shopDetails && shopDetails.includeTotalAmount === false);
 
-    if (showTotalSummary) {
-        // 3. TOTAL SUMMARY ROW (Matching the Image)
-        const summaryH = 22;
-        drawRect(36, y - summaryH, 523, summaryH, 0.95, 0.95, 0.95);
-        drawLine(36, y, 559, y, 0.75, 0.8);
-        drawLine(36, y - summaryH, 559, y - summaryH, 0.75, 0.8);
+    // Ensure enough room on page for summary + bank details + footer; break cleanly if needed
+    const neededFooterH = (showTotalSummary ? 68 : 16) + ((Array.isArray(bankAccounts) && bankAccounts.length > 0) ? 68 : 0) + 40;
+    if (y - neededFooterH < 36) {
+        pushCurrentPage();
+        y = 804;
+    }
 
-        text(42, y - 15, 'Total', '/F2', 11, 0.1, 0.1, 0.1);
-        textRight(395, y - 15, formatMoney(totalBilled), '/F2', 11, 0.1, 0.1, 0.1);
-        textRight(475, y - 15, formatMoney(totalCreditsApplied), '/F2', 11, 0.1, 0.1, 0.1);
-        textRight(554, y - 15, formatMoney(curBal), '/F2', 11.5, curBal > 0 ? 0.8 : 0.1, curBal > 0 ? 0.1 : 0.5, 0.1);
+    if (showTotalSummary) {
+        // 3. TOTAL SUMMARY ROW
+        const summaryH = 24;
+        drawRect(36, y - summaryH, 523, summaryH, 0.94, 0.95, 0.96);
+        drawLine(36, y, 559, y, 0.65, 0.8);
+        drawLine(36, y - summaryH, 559, y - summaryH, 0.65, 0.8);
+
+        text(42, y - 16, 'Total / Balance Due', '/F2', 10, 0.1, 0.1, 0.1);
+        textRight(418, y - 16, formatMoney(totalBilled), '/F2', 10, 0.1, 0.1, 0.1);
+        textRight(486, y - 16, formatMoney(totalCreditsApplied), '/F2', 10, 0.1, 0.1, 0.1);
+        textRight(553, y - 16, formatMoney(curBal), '/F2', 10.5, curBal > 0 ? 0.78 : 0.08, curBal > 0 ? 0.1 : 0.48, 0.1);
 
         y -= (summaryH + 14);
 
         // 4. BALANCE IN WORDS
-        text(42, y - 11, 'Balance in Words: ', '/F2', 10.5, 0.3, 0.3, 0.3);
+        text(42, y - 11, 'Balance in Words: ', '/F2', 9.5, 0.3, 0.3, 0.3);
         const wordsText = curBal > 0 ? numberToWords(curBal) : (curBal < 0 ? `${numberToWords(Math.abs(curBal))} (Advance Credit)` : 'Zero Rupees Only (Fully Settled)');
-        text(152, y - 11, wordsText, '/F2', 10.5, 0.1, 0.1, 0.1);
+        text(142, y - 11, wordsText, '/F2', 9.5, 0.1, 0.1, 0.1);
 
         y -= 24;
     } else {
@@ -389,7 +455,7 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
 
     // 5. BANK TRANSFER DETAILS (If configured)
     if (Array.isArray(bankAccounts) && bankAccounts.length > 0) {
-        text(42, y - 4, 'BANK TRANSFER / PAYMENT DETAILS:', '/F2', 9.5, 0.2, 0.2, 0.2);
+        text(42, y - 4, 'BANK TRANSFER / PAYMENT DETAILS:', '/F2', 9, 0.2, 0.2, 0.2);
         y -= 10;
         const colW = Math.min(174, Math.floor(523 / bankAccounts.length));
         const bH = 44;
@@ -397,10 +463,10 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
         bankAccounts.slice(0, 3).forEach((acc, i) => {
             const bx = 36 + (i * colW);
             drawRect(bx, bY - bH, colW - 6, bH, 0.97, 0.98, 0.99);
-            text(bx + 6, bY - 12, acc.bank_name || 'Bank', '/F2', 9.5, 0.1, 0.15, 0.25);
-            if (acc.account_title) text(bx + 6, bY - 22, `Title: ${acc.account_title}`, '/F1', 8.5, 0.3, 0.3, 0.3);
-            text(bx + 6, bY - 32, `A/C: ${acc.account_number || ''}`, '/F2', 9, 0.15, 0.15, 0.15);
-            if (acc.iban) text(bx + 6, bY - 41, `IBAN: ${acc.iban}`, '/F1', 8, 0.35, 0.35, 0.35);
+            text(bx + 6, bY - 12, acc.bank_name || 'Bank', '/F2', 9, 0.1, 0.15, 0.25);
+            if (acc.account_title) text(bx + 6, bY - 22, `Title: ${acc.account_title}`, '/F1', 8, 0.3, 0.3, 0.3);
+            text(bx + 6, bY - 32, `A/C: ${acc.account_number || ''}`, '/F2', 8.5, 0.15, 0.15, 0.15);
+            if (acc.iban) text(bx + 6, bY - 41, `IBAN: ${acc.iban}`, '/F1', 7.5, 0.35, 0.35, 0.35);
         });
         y -= (bH + 14);
     }
@@ -409,22 +475,41 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
     drawLine(36, y, 559, y, 0.85, 0.5);
     y -= 14;
 
-    text(42, y, 'Note: This is a computer-generated statement of account. Please report discrepancies within 7 days.', '/F1', 9, 0.4, 0.4, 0.4);
-    text(42, y - 13, 'Thank you for your business and partnership!', '/F2', 9.5, 0.2, 0.2, 0.2);
-    text(350, y - 13, 'Authorized Signature & Stamp: ______________', '/F1', 9, 0.25, 0.25, 0.25);
+    text(42, y, 'Note: This is a computer-generated statement of account. Please report discrepancies within 7 days.', '/F1', 8.5, 0.4, 0.4, 0.4);
+    text(42, y - 13, 'Thank you for your business and partnership!', '/F2', 9, 0.2, 0.2, 0.2);
+    text(350, y - 13, 'Authorized Signature & Stamp: ______________', '/F1', 8.5, 0.25, 0.25, 0.25);
 
-    const contentLen = Buffer.byteLength(content, 'utf8');
+    pushCurrentPage();
 
+    // Add "Page X of Y" footer on every page
+    const totalPagesCount = pageStreams.length;
+    for (let pi = 0; pi < totalPagesCount; pi++) {
+        const pageNumStr = `Page ${pi + 1} of ${totalPagesCount}`;
+        const pw = getStringWidth(pageNumStr, '/F1', 8);
+        pageStreams[pi] += `BT /F1 8 Tf 0.45 0.45 0.45 rg ${Math.round(559 - pw)} 22 Td (${escapePdf(pageNumStr)}) Tj ET\n`;
+    }
+
+    // Build Multi-Page PDF 1.4 Document
+    // Obj 1: Catalog, Obj 2: Pages, Obj 3: Font F1, Obj 4: Font F2
+    // Then for each page i: Obj (5 + 2*i) = Page, Obj (6 + 2*i) = Contents stream
+    const kidRefs = pageStreams.map((_, i) => `${5 + (i * 2)} 0 R`).join(' ');
     const pdfParts = [
         '%PDF-1.4\n',
         '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n',
-        '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n',
-        '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >> endobj\n',
-        '4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n',
-        '5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> endobj\n',
-        `6 0 obj << /Length ${contentLen} >>\nstream\n${content}\nendstream\nendobj\n`
+        `2 0 obj << /Type /Pages /Kids [${kidRefs}] /Count ${totalPagesCount} >> endobj\n`,
+        '3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n',
+        '4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> endobj\n'
     ];
 
+    pageStreams.forEach((streamStr, i) => {
+        const pageObjNum = 5 + (i * 2);
+        const contentObjNum = 6 + (i * 2);
+        const len = Buffer.byteLength(streamStr, 'utf8');
+        pdfParts.push(`${pageObjNum} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentObjNum} 0 R >> endobj\n`);
+        pdfParts.push(`${contentObjNum} 0 obj << /Length ${len} >>\nstream\n${streamStr}\nendstream\nendobj\n`);
+    });
+
+    const totalObjs = 4 + (totalPagesCount * 2);
     let offset = 0;
     const offsets = [];
     let body = '';
@@ -435,11 +520,11 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
     });
 
     const xrefOffset = offset;
-    let xref = 'xref\n0 7\n0000000000 65535 f \n';
-    for (let i = 1; i <= 6; i++) {
+    let xref = `xref\n0 ${totalObjs + 1}\n0000000000 65535 f \n`;
+    for (let i = 1; i <= totalObjs; i++) {
         xref += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
     }
-    const trailer = `trailer << /Size 7 /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+    const trailer = `trailer << /Size ${totalObjs + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
 
     return Buffer.from(body + xref + trailer, 'utf8');
 }
@@ -791,11 +876,20 @@ async function sendCustomerDuesWithPdf(customerId, pdfBuffer, fileName = 'Custom
                 }
 
                 if (customLedger && Array.isArray(customLedger)) {
-                    return processPdf(shopData, waTemplate, customLedger, bankAccounts);
+                    try {
+                        return await processPdf(shopData, waTemplate, customLedger, bankAccounts);
+                    } catch (procErr) {
+                        return reject(procErr);
+                    }
                 }
 
-                db.all(`SELECT * FROM customer_ledger WHERE customer_id = ? ORDER BY created_at ASC, id ASC`, [customerId], (err, ledgerRows) => {
-                    processPdf(shopData, waTemplate, ledgerRows || [], bankAccounts);
+                db.all(`SELECT * FROM customer_ledger WHERE customer_id = ? ORDER BY created_at ASC, id ASC`, [customerId], async (ledgerErr, ledgerRows) => {
+                    if (ledgerErr) return reject(ledgerErr);
+                    try {
+                        await processPdf(shopData, waTemplate, ledgerRows || [], bankAccounts);
+                    } catch (procErr) {
+                        reject(procErr);
+                    }
                 });
             });
         });

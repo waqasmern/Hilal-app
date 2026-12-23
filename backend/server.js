@@ -2034,7 +2034,7 @@ app.post('/api/sales', authenticateToken, (req, res) => {
                             await txRun(
                                 `INSERT INTO customer_ledger (uuid, customer_id, sale_id, amount, type, description, payment_method, payment_date, created_at)
                                  VALUES (?, ?, ?, ?, 'charge', ?, ?, ?, ?)`,
-                                [generateUUID(), effectiveCustomerId, saleId, net_amount, `Wholesale Invoice ${invoiceNo}`, payment_method || 'cash', saleDate, saleNow]
+                                [generateUUID(), effectiveCustomerId, saleId, net_amount, `Invoice ${invoiceNo}`, payment_method || 'cash', saleDate, saleNow]
                             );
 
                             if (effectiveAmountPaid > 0) {
@@ -2689,7 +2689,53 @@ app.get('/api/sales/:id', (req, res) => {
                     remaining_returnable: remaining
                 };
             });
-            res.json({ ...sale, items: enrichedItems });
+
+            // Fetch posted (non-void) returns & returned items linked to this specific sale bill
+            db.all(`
+                SELECT sr.id, sr.total_refund, sr.return_type, sr.refund_method, sr.remarks, sr.created_at,
+                       sri.quantity as ret_qty, sri.refund_price,
+                       COALESCE(prod.name, 'Product') as product_name, v.variant_name, pt.name as packaging_name
+                FROM sale_returns sr
+                LEFT JOIN sale_return_items sri ON sri.sale_return_id = sr.id
+                LEFT JOIN product_variants v ON sri.variant_id = v.id
+                LEFT JOIN products prod ON v.product_id = prod.id
+                LEFT JOIN packaging_types pt ON sri.packaging_type_id = pt.id
+                WHERE sr.sale_id = ? AND (sr.status IS NULL OR sr.status != 'void')
+                ORDER BY sr.created_at ASC, sr.id ASC, sri.id ASC
+            `, [sale.id], (retErr, retRows) => {
+                const retMap = new Map();
+                for (const r of (retRows || [])) {
+                    if (!retMap.has(r.id)) {
+                        retMap.set(r.id, {
+                            id: r.id,
+                            cn_number: `CN-${String(r.id).padStart(5, '0')}`,
+                            total_refund: Number(r.total_refund) || 0,
+                            return_type: r.return_type || 'saleable',
+                            refund_method: r.refund_method || 'credit',
+                            remarks: r.remarks || '',
+                            created_at: r.created_at,
+                            items: []
+                        });
+                    }
+                    if (r.ret_qty) {
+                        retMap.get(r.id).items.push({
+                            product_name: r.product_name,
+                            variant_name: r.variant_name || 'Standard',
+                            packaging_name: r.packaging_name || 'Unit',
+                            quantity: Number(r.ret_qty) || 0,
+                            refund_price: Number(r.refund_price) || 0
+                        });
+                    }
+                }
+                const billReturns = Array.from(retMap.values());
+                const totalReturnedAmount = Math.round(billReturns.reduce((s, r) => s + r.total_refund, 0) * 100) / 100;
+                res.json({
+                    ...sale,
+                    items: enrichedItems,
+                    returns: billReturns,
+                    total_returned_amount: totalReturnedAmount
+                });
+            });
         });
     });
 });
@@ -2832,7 +2878,7 @@ VALUES(?, 'customer', ?, ?, ?, ?, ?, DATE(?), ?)`,
                                     db.run(
                                         `INSERT INTO customer_ledger(uuid, customer_id, sale_id, amount, type, description, payment_method, created_at)
                                          VALUES(?, ?, ?, ?, 'charge', ?, ?, COALESCE(?, datetime('now', 'localtime')))`,
-                                        [generateUUID(), targetCustomerId, actualSaleId, newNet, `Wholesale Invoice ${oldSale.invoice_no}`, newPayMethod, oldSale.created_at]
+                                        [generateUUID(), targetCustomerId, actualSaleId, newNet, `Invoice ${oldSale.invoice_no}`, newPayMethod, oldSale.created_at]
                                     );
                                 }
                             }
@@ -2886,7 +2932,7 @@ VALUES(?, 'customer', ?, ?, ?, ?, ?, DATE(?), ?)`,
                                 db.run(
                                     `INSERT INTO customer_ledger(uuid, customer_id, sale_id, amount, type, description, payment_method, created_at)
                                      VALUES(?, ?, ?, ?, 'charge', ?, ?, COALESCE(?, datetime('now', 'localtime')))`,
-                                    [generateUUID(), targetCustomerId, actualSaleId, newNet, `Wholesale Invoice ${oldSale.invoice_no}`, newPayMethod, oldSale.created_at]
+                                    [generateUUID(), targetCustomerId, actualSaleId, newNet, `Invoice ${oldSale.invoice_no}`, newPayMethod, oldSale.created_at]
                                 );
                             }
                             if (newInitialPaid > 0) {
@@ -5621,7 +5667,7 @@ app.delete('/api/payments/:id', authenticateToken, requireAdmin, (req, res) => {
                             db.run(
                                 `INSERT INTO customer_ledger(uuid, customer_id, sale_id, amount, type, description, payment_method, payment_date, created_at)
                                  VALUES(?, ?, ?, ?, 'charge', ?, ?, ?, ?)`,
-                                [generateUUID(), resolvedCustId, linkedSale.id, net, `Wholesale Invoice ${linkedSale.invoice_no}`, linkedSale.payment_method || pay.payment_method || 'cash', nowDate, linkedSale.created_at || nowTime]
+                                [generateUUID(), resolvedCustId, linkedSale.id, net, `Invoice ${linkedSale.invoice_no}`, linkedSale.payment_method || pay.payment_method || 'cash', nowDate, linkedSale.created_at || nowTime]
                             );
                             if (newPaid > 0) {
                                 db.run(
@@ -6613,6 +6659,223 @@ si.variant_id,
         });
     } else {
         executeReturn(null);
+    }
+});
+
+// PUT edit a sales return / credit note (Admin-only, atomic stock + ledger + payment sync)
+app.put('/api/sales/returns/:id', authenticateToken, requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const { items, return_type, refund_method, remarks } = req.body;
+
+    if (!Array.isArray(items) || items.length === 0) {
+        return res.status(400).json({ error: 'At least one return item is required' });
+    }
+
+    const normalizedItems = items.map(it => ({
+        variant_id: Number(it.variant_id),
+        packaging_type_id: Number(it.packaging_type_id),
+        quantity: Number(it.quantity),
+        refund_price: Number(it.refund_price ?? it.unit_price ?? 0)
+    }));
+
+    for (const it of normalizedItems) {
+        if (!it.variant_id || !it.packaging_type_id || !(it.quantity > 0) || !(it.refund_price >= 0)) {
+            return res.status(400).json({ error: 'Valid product, packaging, positive quantity, and non-negative price required' });
+        }
+    }
+
+    const newTotal = Math.round(normalizedItems.reduce((s, it) => s + (it.quantity * it.refund_price), 0) * 100) / 100;
+    if (!(newTotal > 0)) {
+        return res.status(400).json({ error: 'Total refund amount must be greater than 0' });
+    }
+
+    let factorMap;
+    try {
+        factorMap = await resolveServerConversionFactors(normalizedItems);
+    } catch (fErr) {
+        return res.status(500).json({ error: fErr.message });
+    }
+
+    try {
+        const result = await withPurchaseReturnLock(async () => {
+            await prTxRun("BEGIN IMMEDIATE");
+            try {
+                const oldRet = await prTxGet("SELECT * FROM sale_returns WHERE id = ?", [id]);
+                if (!oldRet) {
+                    await prTxRun("ROLLBACK");
+                    return { status: 404, body: { error: 'Sales return / Credit note not found' } };
+                }
+                if (oldRet.status === 'void') {
+                    await prTxRun("ROLLBACK");
+                    return { status: 400, body: { error: 'Cannot edit a voided Credit Note' } };
+                }
+
+                const cleanReturnType = return_type === 'damaged' ? 'damaged' : 'saleable';
+                const cleanRefundMethod = refund_method === 'cash' ? 'cash' : 'credit';
+                const cnNumber = `CN-${String(oldRet.id).padStart(5, '0')}`;
+                const cnSpaced = `CN - ${String(oldRet.id).padStart(5, '0')}`;
+                const origCreatedAt = oldRet.created_at || getLocalNow();
+                const origDate = String(origCreatedAt).slice(0, 10);
+
+                // 1. Reverse Old Stock (if previously restocked as saleable)
+                const oldItems = await prTxAll(`
+                    SELECT sri.*, COALESCE(pp.conversion_factor, 1) as conversion_factor
+                    FROM sale_return_items sri
+                    LEFT JOIN product_packagings pp ON pp.variant_id = sri.variant_id AND pp.packaging_type_id = sri.packaging_type_id
+                    WHERE sri.sale_return_id = ?
+                `, [oldRet.id]);
+
+                if (oldRet.return_type !== 'damaged') {
+                    for (const oi of oldItems) {
+                        const oldEq = (Number(oi.quantity) || 0) * (Number(oi.conversion_factor) || 1);
+                        await prTxRun(`UPDATE product_variants SET current_stock = MAX(0, COALESCE(current_stock, 0) - ?) WHERE id = ?`, [oldEq, oi.variant_id]);
+                        await prTxRun(`UPDATE inventory_stock SET quantity = MAX(0, COALESCE(quantity, 0) - ?) WHERE variant_id = ?`, [oldEq, oi.variant_id]);
+                    }
+                }
+                await prTxRun(`DELETE FROM sale_return_items WHERE sale_return_id = ?`, [oldRet.id]);
+                await prTxRun(`DELETE FROM stock_movements WHERE reference_type = 'SALE_RETURN' AND reference_id = ? AND movement_type = 'SALE_RETURN'`, [String(oldRet.id)]);
+
+                // 2. Reverse Old Financials
+                if (oldRet.refund_method === 'cash') {
+                    await prTxRun(
+                        `DELETE FROM payments WHERE party_type = 'customer' AND (reference_no LIKE ? OR reference_no LIKE ? OR notes LIKE ? OR notes LIKE ?) AND amount < 0`,
+                        [`%${cnNumber}%`, `%${cnSpaced}%`, `%${cnNumber}%`, `%${cnSpaced}%`]
+                    );
+                } else if (oldRet.customer_id) {
+                    await prTxRun(`UPDATE customers SET balance = balance + ? WHERE id = ?`, [oldRet.total_refund, oldRet.customer_id]);
+                }
+                await prTxRun(
+                    `DELETE FROM customer_ledger WHERE return_id = ? OR (type = 'return' AND (description LIKE ? OR description LIKE ?))`,
+                    [oldRet.id, `%${cnNumber}%`, `%${cnSpaced}%`]
+                );
+
+                // 3. Update Header & Insert New Items + Apply New Stock
+                const cleanRemarks = (remarks !== undefined && String(remarks).trim() !== '') ? String(remarks).trim() : (oldRet.remarks || 'Customer sales return');
+                await prTxRun(
+                    `UPDATE sale_returns SET total_refund = ?, return_type = ?, refund_method = ?, remarks = ? WHERE id = ?`,
+                    [newTotal, cleanReturnType, cleanRefundMethod, cleanRemarks, oldRet.id]
+                );
+
+                for (const it of normalizedItems) {
+                    const factor = getAuthoritativeFactor(factorMap, it.variant_id, it.packaging_type_id);
+                    const eqQty = Math.round((it.quantity * factor) * 10000) / 10000;
+                    await prTxRun(
+                        `INSERT INTO sale_return_items (uuid, sale_return_id, variant_id, packaging_type_id, quantity, refund_price)
+                         VALUES (?, ?, ?, ?, ?, ?)`,
+                        [generateUUID(), oldRet.id, it.variant_id, it.packaging_type_id, it.quantity, it.refund_price]
+                    );
+                    if (cleanReturnType !== 'damaged') {
+                        await prTxRun(`UPDATE product_variants SET current_stock = COALESCE(current_stock, 0) + ? WHERE id = ?`, [eqQty, it.variant_id]);
+                        await prTxRun(`UPDATE inventory_stock SET quantity = COALESCE(quantity, 0) + ? WHERE variant_id = ?`, [eqQty, it.variant_id]);
+                    }
+                    await prTxRun(
+                        `INSERT INTO stock_movements (uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, reference_id, reference_type, notes, user_id, created_at)
+                         VALUES (?, ?, ?, 'SALE_RETURN', ?, ?, ?, ?, 'SALE_RETURN', ?, ?, ?)`,
+                        [generateUUID(), it.variant_id, it.packaging_type_id, it.quantity, eqQty, cleanReturnType === 'damaged' ? 0 : eqQty, String(oldRet.id), `Sales Return #${cnNumber} (${cleanReturnType}) [Edited]`, req.user.id, origCreatedAt]
+                    );
+                }
+
+                // 4. Apply New Financials
+                if (cleanRefundMethod === 'cash') {
+                    await prTxRun(
+                        `INSERT INTO payments (uuid, party_type, party_id, amount, payment_method, reference_no, user_id, device_id, notes, payment_date, created_at)
+                         VALUES (?, 'customer', ?, ?, 'cash', ?, ?, 'desktop', ?, ?, ?)`,
+                        [generateUUID(), oldRet.customer_id || 0, -newTotal, cnNumber, req.user.id, `Cash Refund Paid Out for Credit Note #${cnNumber}`, origDate, origCreatedAt]
+                    );
+                    if (oldRet.customer_id) {
+                        await prTxRun(
+                            `INSERT INTO customer_ledger (uuid, customer_id, sale_id, return_id, amount, type, description, payment_method, payment_date, created_at)
+                             VALUES (?, ?, ?, ?, ?, 'return', ?, 'cash', ?, ?)`,
+                            [generateUUID(), oldRet.customer_id, oldRet.sale_id || null, oldRet.id, newTotal, `Sales Return #${cnNumber} (${cleanReturnType}) - Cash Refund Paid Out`, origDate, origCreatedAt]
+                        );
+                    }
+                } else if (oldRet.customer_id) {
+                    await prTxRun(`UPDATE customers SET balance = balance - ? WHERE id = ?`, [newTotal, oldRet.customer_id]);
+                    await prTxRun(
+                        `INSERT INTO customer_ledger (uuid, customer_id, sale_id, return_id, amount, type, description, payment_method, payment_date, created_at)
+                         VALUES (?, ?, ?, ?, ?, 'return', ?, 'credit', ?, ?)`,
+                        [generateUUID(), oldRet.customer_id, oldRet.sale_id || null, oldRet.id, newTotal, `Sales Return #${cnNumber} (${cleanReturnType}) - Khata Credit`, origDate, origCreatedAt]
+                    );
+                }
+
+                await prTxRun("COMMIT");
+                invalidateProductsCache();
+                logAudit(req.user.id, req.user.username, 'EDIT_SALE_RETURN', 'sale_returns', oldRet.id, `Edited ${cnNumber}: Old Rs. ${oldRet.total_refund} (${oldRet.refund_method}) -> New Rs. ${newTotal} (${cleanRefundMethod})`);
+                return { status: 200, body: { success: true, returnId: oldRet.id, cnNumber, total_refund: newTotal } };
+            } catch (txErr) {
+                try { await prTxRun("ROLLBACK"); } catch (_) {}
+                throw txErr;
+            }
+        });
+        return res.status(result.status).json(result.body);
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// DELETE a sales return / credit note (Admin-only, atomically reverses stock, khata balance, payments, and ledger)
+app.delete('/api/sales/returns/:id', authenticateToken, requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    try {
+        const result = await withPurchaseReturnLock(async () => {
+            await prTxRun("BEGIN IMMEDIATE");
+            try {
+                const oldRet = await prTxGet("SELECT * FROM sale_returns WHERE id = ?", [id]);
+                if (!oldRet) {
+                    await prTxRun("ROLLBACK");
+                    return { status: 404, body: { error: 'Sales return / Credit note not found' } };
+                }
+
+                const cnNumber = `CN-${String(oldRet.id).padStart(5, '0')}`;
+                const cnSpaced = `CN - ${String(oldRet.id).padStart(5, '0')}`;
+                const wasVoid = oldRet.status === 'void';
+
+                // Only reverse stock & balance if return was NOT already voided
+                if (!wasVoid) {
+                    const oldItems = await prTxAll(`
+                        SELECT sri.*, COALESCE(pp.conversion_factor, 1) as conversion_factor
+                        FROM sale_return_items sri
+                        LEFT JOIN product_packagings pp ON pp.variant_id = sri.variant_id AND pp.packaging_type_id = sri.packaging_type_id
+                        WHERE sri.sale_return_id = ?
+                    `, [oldRet.id]);
+
+                    if (oldRet.return_type !== 'damaged') {
+                        for (const oi of oldItems) {
+                            const oldEq = (Number(oi.quantity) || 0) * (Number(oi.conversion_factor) || 1);
+                            await prTxRun(`UPDATE product_variants SET current_stock = MAX(0, COALESCE(current_stock, 0) - ?) WHERE id = ?`, [oldEq, oi.variant_id]);
+                            await prTxRun(`UPDATE inventory_stock SET quantity = MAX(0, COALESCE(quantity, 0) - ?) WHERE variant_id = ?`, [oldEq, oi.variant_id]);
+                        }
+                    }
+
+                    if (oldRet.refund_method !== 'cash' && oldRet.customer_id) {
+                        await prTxRun(`UPDATE customers SET balance = balance + ? WHERE id = ?`, [oldRet.total_refund, oldRet.customer_id]);
+                    }
+                }
+
+                await prTxRun(
+                    `DELETE FROM payments WHERE party_type = 'customer' AND (reference_no LIKE ? OR reference_no LIKE ? OR notes LIKE ? OR notes LIKE ?)`,
+                    [`%${cnNumber}%`, `%${cnSpaced}%`, `%${cnNumber}%`, `%${cnSpaced}%`]
+                );
+                await prTxRun(
+                    `DELETE FROM customer_ledger WHERE return_id = ? OR (description LIKE ? OR description LIKE ?)`,
+                    [oldRet.id, `%${cnNumber}%`, `%${cnSpaced}%`]
+                );
+                await prTxRun(`DELETE FROM stock_movements WHERE reference_type = 'SALE_RETURN' AND reference_id = ?`, [String(oldRet.id)]);
+                await prTxRun(`DELETE FROM sale_return_items WHERE sale_return_id = ?`, [oldRet.id]);
+                await prTxRun(`DELETE FROM sale_returns WHERE id = ?`, [oldRet.id]);
+
+                await prTxRun("COMMIT");
+                invalidateProductsCache();
+                logAudit(req.user.id, req.user.username, 'DELETE_SALE_RETURN', 'sale_returns', oldRet.id, `Deleted ${cnNumber} (Rs. ${oldRet.total_refund})`);
+                return { status: 200, body: { success: true, message: `Sales Return ${cnNumber} deleted and reversed.` } };
+            } catch (txErr) {
+                try { await prTxRun("ROLLBACK"); } catch (_) {}
+                throw txErr;
+            }
+        });
+        return res.status(result.status).json(result.body);
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
     }
 });
 

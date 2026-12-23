@@ -322,6 +322,7 @@ export default function CustomersPage() {
     const [waCaptureSale, setWaCaptureSale] = useState(null);
     const [creditNoteModalOpen, setCreditNoteModalOpen] = useState(false);
     const [selectedReturnIdForCreditNote, setSelectedReturnIdForCreditNote] = useState(null);
+    const [creditNoteInitialMode, setCreditNoteInitialMode] = useState('view');
 
     // Statement Period Filter (Full | Weekly | Monthly | Custom) for viewing, PDF download, and WhatsApp send
     const [statementPeriod, setStatementPeriod] = useState('full');
@@ -551,7 +552,7 @@ export default function CustomersPage() {
                     end_date: range.endDate || null,
                     include_total_amount: statementIncludeTotal,
                     thumbnail_base64: thumbnailBase64,
-                    custom_ledger: (!range.startDate && !range.endDate && ledger && ledger.length > 0 && selectedCustomer?.id === cust.id) ? ledger : null
+                    custom_ledger: null
                 })
             });
             const data = await res.json();
@@ -3477,6 +3478,54 @@ export default function CustomersPage() {
                                                                                         </div>
                                                                                     </div>
                                                                                 )}
+                                                                                {isAdmin && row.type === 'return' && (() => {
+                                                                                    const retId = row.return_id || Number(row.description?.match(/Sales Return #?(?:CN\s*-\s*)?0*(\d+)/i)?.[1] || null);
+                                                                                    if (!retId) return null;
+                                                                                    return (
+                                                                                        <div className="relative group/stmtret inline-block print:hidden">
+                                                                                            <button
+                                                                                                type="button"
+                                                                                                className="p-1 rounded-md text-gray-400 hover:text-gray-800 hover:bg-gray-100 transition-colors cursor-pointer flex items-center justify-center"
+                                                                                                title="Hover for Edit / Delete Return"
+                                                                                            >
+                                                                                                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
+                                                                                                    <circle cx="12" cy="5" r="2" />
+                                                                                                    <circle cx="12" cy="12" r="2" />
+                                                                                                    <circle cx="12" cy="19" r="2" />
+                                                                                                </svg>
+                                                                                            </button>
+                                                                                            <div className="invisible opacity-0 group-hover/stmtret:visible group-hover/stmtret:opacity-100 focus-within:visible focus-within:opacity-100 transition-all duration-150 absolute right-0 top-full pt-1 z-40 min-w-[140px]">
+                                                                                                <div className="bg-white rounded-xl border border-gray-200 shadow-lg py-1 text-left font-sans">
+                                                                                                    <button
+                                                                                                        type="button"
+                                                                                                        onClick={() => {
+                                                                                                            setCreditNoteInitialMode('edit');
+                                                                                                            setSelectedReturnIdForCreditNote(retId);
+                                                                                                            setCreditNoteModalOpen(true);
+                                                                                                        }}
+                                                                                                        className="w-full px-3 py-1.5 text-xs font-bold text-gray-700 hover:bg-blue-50 hover:text-[#0B3B7B] flex items-center gap-2 cursor-pointer"
+                                                                                                    >
+                                                                                                        <IconEdit className="w-3.5 h-3.5 text-[#0B3B7B]" />
+                                                                                                        <span>Edit Return</span>
+                                                                                                    </button>
+                                                                                                    <div className="my-0.5 border-t border-gray-100" />
+                                                                                                    <button
+                                                                                                        type="button"
+                                                                                                        onClick={() => {
+                                                                                                            setCreditNoteInitialMode('delete');
+                                                                                                            setSelectedReturnIdForCreditNote(retId);
+                                                                                                            setCreditNoteModalOpen(true);
+                                                                                                        }}
+                                                                                                        className="w-full px-3 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                                                                                                    >
+                                                                                                        <IconTrash className="w-3.5 h-3.5 text-rose-600" />
+                                                                                                        <span>Delete Return</span>
+                                                                                                    </button>
+                                                                                                </div>
+                                                                                            </div>
+                                                                                        </div>
+                                                                                    );
+                                                                                })()}
                                                                             </div>
                                                                         </td>
                                                                     </tr>
@@ -3757,18 +3806,65 @@ export default function CustomersPage() {
                                                                         Rs. {Number(ret.total_refund || 0).toLocaleString()}
                                                                     </td>
                                                                     <td className="p-2.5 text-center whitespace-nowrap">
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={() => {
-                                                                                setSelectedReturnIdForCreditNote(ret.id);
-                                                                                setCreditNoteModalOpen(true);
-                                                                            }}
-                                                                            className="px-2.5 py-1 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-all hover:scale-105 shadow-2xs"
-                                                                            title="View Official Credit Note A4 PDF, WhatsApp & Print"
-                                                                        >
-                                                                            <IconReceipt className="w-3.5 h-3.5 text-purple-600" />
-                                                                            <span>Official Credit Note</span>
-                                                                        </button>
+                                                                        <div className="inline-flex items-center justify-center gap-1.5">
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => {
+                                                                                    setCreditNoteInitialMode('view');
+                                                                                    setSelectedReturnIdForCreditNote(ret.id);
+                                                                                    setCreditNoteModalOpen(true);
+                                                                                }}
+                                                                                className="px-2.5 py-1 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-all hover:scale-105 shadow-2xs"
+                                                                                title="View Official Credit Note A4 PDF, WhatsApp & Print"
+                                                                            >
+                                                                                <IconReceipt className="w-3.5 h-3.5 text-purple-600" />
+                                                                                <span>Official Credit Note</span>
+                                                                            </button>
+                                                                            {isAdmin && (
+                                                                                <div className="relative group/custret inline-block text-left">
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        className="p-1 rounded-md text-gray-400 hover:text-gray-800 hover:bg-gray-100 transition-colors cursor-pointer flex items-center justify-center"
+                                                                                        title="Hover for Admin Edit / Delete Return"
+                                                                                    >
+                                                                                        <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
+                                                                                            <circle cx="12" cy="5" r="2" />
+                                                                                            <circle cx="12" cy="12" r="2" />
+                                                                                            <circle cx="12" cy="19" r="2" />
+                                                                                        </svg>
+                                                                                    </button>
+                                                                                    <div className="invisible opacity-0 group-hover/custret:visible group-hover/custret:opacity-100 focus-within:visible focus-within:opacity-100 transition-all duration-150 absolute right-0 top-full pt-1 z-40 min-w-[140px]">
+                                                                                        <div className="bg-white rounded-xl border border-gray-200 shadow-lg py-1 text-left font-sans">
+                                                                                            <button
+                                                                                                type="button"
+                                                                                                onClick={() => {
+                                                                                                    setCreditNoteInitialMode('edit');
+                                                                                                    setSelectedReturnIdForCreditNote(ret.id);
+                                                                                                    setCreditNoteModalOpen(true);
+                                                                                                }}
+                                                                                                className="w-full px-3 py-1.5 text-xs font-bold text-gray-700 hover:bg-blue-50 hover:text-[#0B3B7B] flex items-center gap-2 cursor-pointer"
+                                                                                            >
+                                                                                                <IconEdit className="w-3.5 h-3.5 text-[#0B3B7B]" />
+                                                                                                <span>Edit Return</span>
+                                                                                            </button>
+                                                                                            <div className="my-0.5 border-t border-gray-100" />
+                                                                                            <button
+                                                                                                type="button"
+                                                                                                onClick={() => {
+                                                                                                    setCreditNoteInitialMode('delete');
+                                                                                                    setSelectedReturnIdForCreditNote(ret.id);
+                                                                                                    setCreditNoteModalOpen(true);
+                                                                                                }}
+                                                                                                className="w-full px-3 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                                                                                            >
+                                                                                                <IconTrash className="w-3.5 h-3.5 text-rose-600" />
+                                                                                                <span>Delete Return</span>
+                                                                                            </button>
+                                                                                        </div>
+                                                                                    </div>
+                                                                                </div>
+                                                                            )}
+                                                                        </div>
                                                                     </td>
                                                                 </tr>
                                                             );
@@ -5042,9 +5138,14 @@ export default function CustomersPage() {
                 {/* Official Credit Note Modal (PDF View, Print, WhatsApp) */}
                 <CreditNoteModal
                     isOpen={creditNoteModalOpen}
-                    onClose={() => setCreditNoteModalOpen(false)}
+                    onClose={() => { setCreditNoteModalOpen(false); setCreditNoteInitialMode('view'); }}
                     returnId={selectedReturnIdForCreditNote}
                     settings={settings}
+                    initialMode={creditNoteInitialMode}
+                    onUpdated={async () => {
+                        if (selectedCustomer?.id) await fetchCustomerLedgerData(selectedCustomer.id);
+                        await fetchCustomers();
+                    }}
                 />
 
                 {/* ADMIN: DELETE INVOICE FROM CUSTOMER LEDGER MODAL */}

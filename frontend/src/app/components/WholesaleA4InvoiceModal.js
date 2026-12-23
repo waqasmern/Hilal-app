@@ -59,6 +59,16 @@ export function getSalePaymentStatus(sale) {
  * Reusable, responsive Wholesale A4 Invoice Preview Modal.
  * Usable across POS, Sales, Customers, and anywhere wholesale bills need to be viewed, printed, or exported.
  */
+function formatDMY(dateInput) {
+    const raw = String(dateInput || '').trim();
+    const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+    const d = parseDate(dateInput) || new Date();
+    if (isNaN(d.getTime())) return raw;
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+}
+
 export default function WholesaleA4InvoiceModal({
     isOpen,
     onClose,
@@ -156,6 +166,17 @@ export default function WholesaleA4InvoiceModal({
             ? invoice.remaining_balance
             : Math.max(0, netVal - paidVal)
     );
+
+    const returnedVal = Array.isArray(invoice.returns) && invoice.returns.length > 0
+        ? Number(invoice.total_returned_amount || invoice.returns.reduce((s, r) => s + (Number(r.total_refund) || 0), 0))
+        : 0;
+    const cashReturnedVal = Array.isArray(invoice.returns)
+        ? invoice.returns.filter(r => r.refund_method === 'cash').reduce((s, r) => s + (Number(r.total_refund) || 0), 0)
+        : 0;
+    const creditReturnedVal = Math.max(0, returnedVal - cashReturnedVal);
+    const effectiveNetVal = Math.max(0, Number(netVal || 0) - returnedVal);
+    const effectivePaidVal = Math.max(0, Number(paidVal || 0) - cashReturnedVal);
+    const effectiveRemainingVal = Math.max(0, Number(remainingVal || 0) - creditReturnedVal);
 
     const calculatedPrevBalance = prevBalance !== undefined && prevBalance !== null
         ? Number(prevBalance)
@@ -282,13 +303,12 @@ export default function WholesaleA4InvoiceModal({
                             <h3 className="font-extrabold text-gray-900 text-sm sm:text-base">
                                 Wholesale Bill / Invoice Preview
                             </h3>
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border shadow-2xs ${
-                                status === 'PAID'
-                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                    : status === 'PARTIAL'
-                                        ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                        : 'bg-rose-100 text-rose-800 border-rose-300'
-                            }`}>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border shadow-2xs ${status === 'PAID'
+                                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                : status === 'PARTIAL'
+                                    ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                    : 'bg-rose-100 text-rose-800 border-rose-300'
+                                }`}>
                                 {status}
                             </span>
                         </div>
@@ -492,18 +512,17 @@ export default function WholesaleA4InvoiceModal({
                                                             <div className="flex justify-between md:justify-end md:gap-3 items-center">
                                                                 <span className="font-extrabold text-gray-800 text-xs sm:text-sm whitespace-nowrap">Invoice Date:</span>
                                                                 <span className="font-black text-gray-900 font-mono text-xs sm:text-sm whitespace-nowrap">
-                                                                    {parseDate(invoice.created_at)?.toLocaleDateString() || new Date().toLocaleDateString()}
+                                                                    {formatDMY(invoice.created_at)}
                                                                 </span>
                                                             </div>
                                                             <div className="flex justify-between md:justify-end md:gap-3 items-center">
                                                                 <span className="font-extrabold text-gray-800 text-xs sm:text-sm whitespace-nowrap">Payment Status:</span>
-                                                                <span className={`px-2.5 py-0.5 rounded-md text-xs font-black uppercase tracking-wider border shadow-2xs whitespace-nowrap ${
-                                                                    status === 'PAID'
-                                                                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                                                        : status === 'PARTIAL'
-                                                                            ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                                                            : 'bg-rose-100 text-rose-800 border-rose-300'
-                                                                }`}>
+                                                                <span className={`px-2.5 py-0.5 rounded-md text-xs font-black uppercase tracking-wider border shadow-2xs whitespace-nowrap ${status === 'PAID'
+                                                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                                                    : status === 'PARTIAL'
+                                                                        ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                                                        : 'bg-rose-100 text-rose-800 border-rose-300'
+                                                                    }`}>
                                                                     {status}
                                                                 </span>
                                                             </div>
@@ -604,7 +623,14 @@ export default function WholesaleA4InvoiceModal({
                                                                     )}
                                                                 </td>
                                                                 <td className="py-2 px-2 text-right font-mono font-semibold">{Number(linePrice).toFixed(0)}</td>
-                                                                <td className="py-2 px-2 text-center font-bold text-gray-900">{qtyDisplay}</td>
+                                                                <td className="py-2 px-2 text-center font-bold text-gray-900">
+                                                                    <div>{qtyDisplay}</div>
+                                                                    {Number(item.invoice_returned_qty || item.already_returned || 0) > 0 && (
+                                                                        <div className="text-[10px] font-extrabold text-amber-800 bg-amber-50 border border-amber-300 rounded px-1.5 py-0.5 mt-0.5 inline-block">
+                                                                            Returned: {Number(item.invoice_returned_qty || item.already_returned)}
+                                                                        </div>
+                                                                    )}
+                                                                </td>
                                                                 <td className="py-2 px-2 text-right font-mono font-semibold">{Number(lineGross).toFixed(2)}</td>
                                                                 <td className="py-2 px-2 text-center font-mono font-semibold">{discPct}</td>
                                                                 <td className="py-2 px-2 text-right font-mono font-semibold">{Number(lineDiscount).toFixed(0)}</td>
@@ -627,21 +653,55 @@ export default function WholesaleA4InvoiceModal({
                                     {/* Bottom Section: Totals, Balances, Bank & Words only on Final Page */}
                                     {isLastPage ? (
                                         <div className="space-y-4 pt-3 border-t border-gray-300 mt-auto">
+                                            {/* Returned Items / Credit Notes Linked to This Bill */}
+                                            {Array.isArray(invoice.returns) && invoice.returns.length > 0 && (
+                                                <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-300 space-y-1.5 text-xs">
+                                                    <div className="flex items-center justify-between font-black text-amber-900">
+                                                        <span>RETURNED ITEMS / CREDIT NOTES ({invoice.returns.length})</span>
+                                                        <span className="font-mono text-rose-700">
+                                                            -Rs. {Math.round(Number(invoice.total_returned_amount || invoice.returns.reduce((s, r) => s + (Number(r.total_refund) || 0), 0))).toLocaleString()}
+                                                        </span>
+                                                    </div>
+                                                    <div className="space-y-1.5">
+                                                        {invoice.returns.map((ret) => (
+                                                            <div key={ret.id} className="pt-1.5 border-t border-dashed border-amber-300 space-y-0.5">
+                                                                <div className="flex items-center justify-between text-[11px] font-bold text-amber-900">
+                                                                    <span>
+                                                                        {ret.cn_number || `CN-${String(ret.id).padStart(5, '0')}`} ({ret.return_type === 'damaged' ? 'Damaged' : 'Saleable'} • {ret.refund_method === 'cash' ? 'Cash Refund' : 'Khata Credit'})
+                                                                    </span>
+                                                                    <span className="font-mono text-gray-600">{formatDMY(ret.created_at)}</span>
+                                                                </div>
+                                                                {(ret.items || []).map((ri, rIdx) => (
+                                                                    <div key={rIdx} className="flex items-center justify-between text-[11px] text-gray-800">
+                                                                        <span>
+                                                                            <strong>{ri.product_name}</strong> ({ri.packaging_name || 'Unit'}) × <strong>{ri.quantity}</strong> @ Rs. {Number(ri.refund_price || 0).toLocaleString()}
+                                                                        </span>
+                                                                        <span className="font-mono font-bold text-rose-700">
+                                                                            -Rs. {Math.round((Number(ri.quantity) || 0) * (Number(ri.refund_price) || 0)).toLocaleString()}
+                                                                        </span>
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            )}
+
                                             {/* Balances & Financial Summary Section */}
                                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6 pt-2">
                                                 {/* Left Box: Running Balances */}
                                                 <div className="space-y-1.5 text-sm">
                                                     <div>
                                                         <span className="font-bold text-gray-800">Current Invoice: </span>
-                                                        <span className="font-bold text-gray-900">Rs. {Number(netVal).toFixed(2)}</span>
+                                                        <span className="font-bold text-gray-900">Rs. {Number(effectiveNetVal).toFixed(2)}</span>
                                                     </div>
                                                     <div>
                                                         <span className="font-bold text-gray-800">Paid Amount: </span>
-                                                        <span className="font-bold text-emerald-700">Rs. {Number(paidVal).toFixed(2)}</span>
+                                                        <span className="font-bold text-emerald-700">Rs. {Number(effectivePaidVal).toFixed(2)}</span>
                                                     </div>
                                                     <div>
                                                         <span className="font-bold text-gray-800">Invoice Due: </span>
-                                                        <span className={`font-bold ${Number(remainingVal) > 0 ? 'text-rose-700' : 'text-gray-900'}`}>Rs. {Number(remainingVal).toFixed(2)}</span>
+                                                        <span className={`font-bold ${Number(effectiveRemainingVal) > 0 ? 'text-rose-700' : 'text-gray-900'}`}>Rs. {Number(effectiveRemainingVal).toFixed(2)}</span>
                                                     </div>
                                                     <div>
                                                         <span className="font-extrabold text-gray-900">Previous Balance : </span>
@@ -671,10 +731,16 @@ export default function WholesaleA4InvoiceModal({
                                                         <span className="font-bold text-gray-800">Add Charges : </span>
                                                         <span className="font-bold text-gray-900">Rs. {chargesVal % 1 === 0 ? Number(chargesVal).toFixed(0) : Number(chargesVal).toFixed(2)}</span>
                                                     </div>
+                                                    {returnedVal > 0 && (
+                                                        <div>
+                                                            <span className="font-bold text-amber-800">Less Returns: </span>
+                                                            <span className="font-extrabold text-rose-700">-Rs. {Number(returnedVal).toFixed(2)}</span>
+                                                        </div>
+                                                    )}
                                                     <div className="pt-1.5 border-t border-gray-300">
                                                         <div className="font-black text-base sm:text-lg text-gray-900">
                                                             <span>Net Value: </span>
-                                                            <span className="text-gray-900 font-black">Rs. {Number(netVal).toFixed(2)}</span>
+                                                            <span className="text-gray-900 font-black">Rs. {Number(effectiveNetVal).toFixed(2)}</span>
                                                         </div>
                                                     </div>
                                                 </div>
@@ -683,7 +749,7 @@ export default function WholesaleA4InvoiceModal({
                                             {/* Amount in Words Footer */}
                                             <div className="pt-3 border-t border-gray-300 text-sm font-bold text-gray-900">
                                                 <span>Invoice Amount In Words: </span>
-                                                <span className="font-black">{numberToWords(netVal)}</span>
+                                                <span className="font-black">{numberToWords(effectiveNetVal)}</span>
                                             </div>
 
                                             {/* Bank Account Details for Online Payment / Transfer */}

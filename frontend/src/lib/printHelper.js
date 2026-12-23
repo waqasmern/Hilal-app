@@ -1124,14 +1124,17 @@ export function generateWholesaleInvoiceA4Html(inv, settings = {}, prevBal = 0, 
     const customerAddress = (inv.customer_address || inv.walkin_address || inv.address || '').trim();
     const remarks = (inv.remarks || '').trim();
 
-    // Formatted date
-    let formattedDate = '';
-    try {
-        const rawDate = inv.created_at ? new Date(inv.created_at) : new Date();
-        formattedDate = isNaN(rawDate.getTime()) ? new Date().toLocaleDateString() : rawDate.toLocaleDateString();
-    } catch (_) {
-        formattedDate = new Date().toLocaleDateString();
-    }
+    // Formatted date (dd/mm/yyyy)
+    const fmtDMY = (input) => {
+        const raw = String(input || '').trim();
+        const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+        const d = input ? new Date(raw.replace(' ', 'T')) : new Date();
+        const safe = isNaN(d.getTime()) ? new Date() : d;
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${pad(safe.getDate())}/${pad(safe.getMonth() + 1)}/${safe.getFullYear()}`;
+    };
+    const formattedDate = fmtDMY(inv.created_at);
 
     // Financial numbers
     const items = inv.items || [];
@@ -1330,16 +1333,16 @@ export function generateWholesaleInvoiceA4Html(inv, settings = {}, prevBal = 0, 
                                 <div style="background: #f9fafb; border: 1px solid #d1d5db; border-radius: 8px; padding: 7px 10px; margin-bottom: 7px; display: flex; align-items: center; justify-content: space-between; gap: 10px;">
                                     <div style="background: #ffffff; border: 1px solid #e5e7eb; border-radius: 6px; padding: 4px 6px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; max-width: 155px; overflow: hidden;">
                                         ${generateCode39Svg(String(inv.invoice_no || inv.id || 'INV-01'), {
-                                            height: 32,
-                                            narrowWidth: 0.95,
-                                            wideWidth: 2.4,
-                                            charGap: 0.95,
-                                            quietZone: 5,
-                                            showText: true,
-                                            fontSize: 9,
-                                            fillColor: '#111827',
-                                            bgColor: '#ffffff'
-                                        })}
+            height: 32,
+            narrowWidth: 0.95,
+            wideWidth: 2.4,
+            charGap: 0.95,
+            quietZone: 5,
+            showText: true,
+            fontSize: 9,
+            fillColor: '#111827',
+            bgColor: '#ffffff'
+        })}
                                     </div>
                                     <div style="text-align: right; flex: 1;">
                                         <div style="margin-bottom: 3px; white-space: nowrap;">
@@ -1423,14 +1426,48 @@ export function generateWholesaleInvoiceA4Html(inv, settings = {}, prevBal = 0, 
             <!-- PAGE FOOTER / TOTALS ON LAST PAGE -->
             ${isLastPage ? `
                 <div class="invoice-bottom-content">
+                    ${Array.isArray(inv.returns) && inv.returns.length > 0 ? `
+                        <div style="margin-bottom: 8px; padding: 7px 10px; background: #fffbeb; border: 1px solid #f59e0b; border-radius: 6px; font-size: 11px;">
+                            <div style="display: flex; justify-content: space-between; font-weight: 800; color: #92400e; margin-bottom: 4px;">
+                                <span>RETURNED ITEMS / CREDIT NOTES (${inv.returns.length})</span>
+                                <span style="color: #be123c;">-Rs. ${Math.round(Number(inv.total_returned_amount || inv.returns.reduce((s, r) => s + (Number(r.total_refund) || 0), 0))).toLocaleString()}</span>
+                            </div>
+                            ${inv.returns.map((ret) => `
+                                <div style="border-top: 1px dashed #fcd34d; padding-top: 3px; margin-top: 3px;">
+                                    <div style="display: flex; justify-content: space-between; font-size: 10.5px; color: #78350f;">
+                                        <strong>${ret.cn_number || `CN-${String(ret.id).padStart(5, '0')}`} (${ret.return_type === 'damaged' ? 'Damaged' : 'Saleable'} • ${ret.refund_method === 'cash' ? 'Cash Refund' : 'Khata Credit'})</strong>
+                                        <span>${fmtDMY(ret.created_at)}</span>
+                                    </div>
+                                    ${(ret.items || []).map((ri) => `
+                                        <div style="display: flex; justify-content: space-between; font-size: 10.5px; color: #1f2937;">
+                                            <span>${ri.product_name} (${ri.packaging_name || 'Unit'}) × <strong>${ri.quantity}</strong> @ Rs. ${Number(ri.refund_price || 0).toLocaleString()}</span>
+                                            <span style="font-weight: 700; color: #be123c;">-Rs. ${Math.round((Number(ri.quantity) || 0) * (Number(ri.refund_price) || 0)).toLocaleString()}</span>
+                                        </div>
+                                    `).join('')}
+                                </div>
+                            `).join('')}
+                        </div>
+                    ` : ''}
                     <!-- BALANCES & FINANCIAL SUMMARY -->
+                    ${(() => {
+                    const retVal = Array.isArray(inv.returns) && inv.returns.length > 0
+                        ? Number(inv.total_returned_amount || inv.returns.reduce((s, r) => s + (Number(r.total_refund) || 0), 0))
+                        : 0;
+                    const cashRetVal = Array.isArray(inv.returns)
+                        ? inv.returns.filter(r => r.refund_method === 'cash').reduce((s, r) => s + (Number(r.total_refund) || 0), 0)
+                        : 0;
+                    const creditRetVal = Math.max(0, retVal - cashRetVal);
+                    const effNet = Math.max(0, Number(netVal || 0) - retVal);
+                    const effPaid = Math.max(0, Number(paidVal || 0) - cashRetVal);
+                    const effRem = Math.max(0, Number(remainingVal || 0) - creditRetVal);
+                    return `
                     <table style="width: 100%; margin-bottom: 8px; font-size: 12px;">
                         <tr>
                             <!-- LEFT BOX: RUNNING BALANCES -->
                             <td style="width: 50%; vertical-align: top; padding-right: 14px; line-height: 1.55;">
-                                <div><span style="font-weight: 700; color: #1f2937;">Current Invoice: </span><span style="font-weight: 700; color: #111827;">Rs. ${Number(netVal).toFixed(2)}</span></div>
-                                <div><span style="font-weight: 700; color: #1f2937;">Paid Amount: </span><span style="font-weight: 700; color: #047857;">Rs. ${Number(paidVal).toFixed(2)}</span></div>
-                                <div><span style="font-weight: 700; color: #1f2937;">Invoice Due: </span><span style="font-weight: 700; color: ${remainingVal > 0 ? '#be123c' : '#111827'};">Rs. ${Number(remainingVal).toFixed(2)}</span></div>
+                                <div><span style="font-weight: 700; color: #1f2937;">Current Invoice: </span><span style="font-weight: 700; color: #111827;">Rs. ${Number(effNet).toFixed(2)}</span></div>
+                                <div><span style="font-weight: 700; color: #1f2937;">Paid Amount: </span><span style="font-weight: 700; color: #047857;">Rs. ${Number(effPaid).toFixed(2)}</span></div>
+                                <div><span style="font-weight: 700; color: #1f2937;">Invoice Due: </span><span style="font-weight: 700; color: ${effRem > 0 ? '#be123c' : '#111827'};">Rs. ${Number(effRem).toFixed(2)}</span></div>
                                 <div><span style="font-weight: 800; color: #111827;">Previous Balance : </span><span style="font-weight: 800; color: #111827;">Rs. ${Number(pBal).toFixed(2)}</span></div>
                                 <div style="border-bottom: 2px solid #111827; display: inline-block; padding-bottom: 2px; margin-top: 2px; font-size: 13.5px;">
                                     <span style="font-weight: 900; color: #111827;">New Balance: </span>
@@ -1444,9 +1481,10 @@ export function generateWholesaleInvoiceA4Html(inv, settings = {}, prevBal = 0, 
                                 <div><span style="font-weight: 700; color: #1f2937;">Less Disc.: </span><span style="font-weight: 700; color: #111827;">Rs. ${Number(discVal).toFixed(2)}</span></div>
                                 <div><span style="font-weight: 700; color: #1f2937;">Less Special Disc.: </span><span style="font-weight: 700; color: #111827;">Rs. ${specialDiscVal % 1 === 0 ? Number(specialDiscVal).toFixed(0) : Number(specialDiscVal).toFixed(2)}</span></div>
                                 <div><span style="font-weight: 700; color: #1f2937;">Add Charges : </span><span style="font-weight: 700; color: #111827;">Rs. ${chargesVal % 1 === 0 ? Number(chargesVal).toFixed(0) : Number(chargesVal).toFixed(2)}</span></div>
+                                ${retVal > 0 ? `<div><span style="font-weight: 700; color: #92400e;">Less Returns: </span><span style="font-weight: 800; color: #be123c;">-Rs. ${Number(retVal).toFixed(2)}</span></div>` : ''}
                                 <div style="border-top: 1.5px solid #d1d5db; margin-top: 3px; padding-top: 4px;">
                                     <span style="font-size: 15px; font-weight: 900; color: #111827;">Net Value: </span>
-                                    <span style="font-size: 15px; font-weight: 900; color: #111827;">Rs. ${Number(netVal).toFixed(2)}</span>
+                                    <span style="font-size: 15px; font-weight: 900; color: #111827;">Rs. ${Number(effNet).toFixed(2)}</span>
                                 </div>
                             </td>
                         </tr>
@@ -1455,8 +1493,9 @@ export function generateWholesaleInvoiceA4Html(inv, settings = {}, prevBal = 0, 
                     <!-- AMOUNT IN WORDS -->
                     <div style="border-top: 1px solid #d1d5db; padding-top: 6px; margin-bottom: 8px; font-size: 12px;">
                         <strong style="color: #1f2937; font-weight: 700;">Invoice Amount In Words: </strong>
-                        <span style="font-weight: 900; color: #111827;">${numberToWords(netVal)}</span>
-                    </div>
+                        <span style="font-weight: 900; color: #111827;">${numberToWords(effNet)}</span>
+                    </div>`;
+                })()}
 
                     <!-- BANK DETAILS -->
                     ${bankAccounts.length > 0 ? `
@@ -2109,7 +2148,9 @@ export function generateCustomerStatementA4Html(customer = {}, ledgerEntries = [
                 }
             }
 
-            const desc = row.description || (row.type === 'charge' ? `Wholesale Invoice #${row.sale_id || ''}` : '');
+            const desc = String(row.description || (row.type === 'charge' ? `Invoice #${row.sale_id || ''}` : ''))
+                .replace(/\bWholesale\s+/gi, '')
+                .trim();
             const balVal = row.running_balance !== undefined ? row.running_balance : runningCalc;
             const bg = idx % 2 === 1 ? '#f6f7f9' : '#ffffff';
 

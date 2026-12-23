@@ -1,7 +1,8 @@
 'use client';
 import React, { useState, useEffect, useRef } from 'react';
+import { useSelector } from 'react-redux';
 import {
-    IconPrinter, IconWhatsApp, IconDownload, IconClose, IconSpinner, IconReturn
+    IconPrinter, IconWhatsApp, IconDownload, IconClose, IconSpinner, IconReturn, IconEdit, IconTrash
 } from './Icons';
 import { triggerPrint } from '../../lib/printHelper';
 import { apiUrl } from '../../lib/api';
@@ -22,27 +23,60 @@ export default function CreditNoteModal({
     onClose,
     returnId,
     initialData = null,
-    settings = {}
+    settings = {},
+    initialMode = 'view',
+    onUpdated = null
 }) {
+    const { user } = useSelector((state) => state.auth || {});
+    const isAdmin = user?.role === 'admin';
     const [loading, setLoading] = useState(false);
     const [creditNote, setCreditNote] = useState(initialData);
     const [downloadingPdf, setDownloadingPdf] = useState(false);
     const [sendingWa, setSendingWa] = useState(false);
     const [waFeedback, setWaFeedback] = useState(null);
+    const [editMode, setEditMode] = useState(false);
+    const [editItems, setEditItems] = useState([]);
+    const [editReturnType, setEditReturnType] = useState('saleable');
+    const [editRefundMethod, setEditRefundMethod] = useState('credit');
+    const [editRemarks, setEditRemarks] = useState('');
+    const [savingEdit, setSavingEdit] = useState(false);
+    const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+    const [deletingReturn, setDeletingReturn] = useState(false);
     const printRef = useRef(null);
 
     useEffect(() => {
         if (!isOpen) {
             setWaFeedback(null);
+            setEditMode(false);
+            setConfirmDeleteOpen(false);
             return;
         }
+        setEditMode(initialMode === 'edit');
+        setConfirmDeleteOpen(initialMode === 'delete');
 
         if (initialData && initialData.items && initialData.items.length > 0) {
             setCreditNote(initialData);
         } else if (returnId) {
             fetchReturnDetails(returnId);
         }
-    }, [isOpen, returnId, initialData]);
+    }, [isOpen, returnId, initialData, initialMode]);
+
+    useEffect(() => {
+        if (creditNote) {
+            setEditItems((creditNote.items || []).map((it) => ({
+                variant_id: it.variant_id,
+                packaging_type_id: it.packaging_type_id,
+                product_name: it.product_name,
+                variant_name: it.variant_name,
+                packaging_name: it.packaging_name,
+                quantity: Number(it.quantity) || 0,
+                refund_price: Number(it.refund_price ?? it.unit_price ?? 0)
+            })));
+            setEditReturnType(creditNote.return_type === 'damaged' ? 'damaged' : 'saleable');
+            setEditRefundMethod(creditNote.refund_method === 'cash' ? 'cash' : 'credit');
+            setEditRemarks(creditNote.remarks || '');
+        }
+    }, [creditNote]);
 
     const fetchReturnDetails = async (id) => {
         setLoading(true);
@@ -187,6 +221,67 @@ export default function CreditNoteModal({
         }
     };
 
+    // 4. Admin-only Save Edited Return
+    const handleSaveEditReturn = async (e) => {
+        e.preventDefault();
+        const idToEdit = creditNote?.id || returnId;
+        if (!isAdmin || !idToEdit || savingEdit) return;
+        const activeItems = editItems.filter((it) => (parseFloat(it.quantity) || 0) > 0);
+        if (activeItems.length === 0) {
+            setWaFeedback({ type: 'error', text: 'At least one item must have a quantity greater than 0.' });
+            return;
+        }
+        setSavingEdit(true);
+        setWaFeedback(null);
+        try {
+            const res = await fetch(apiUrl(`/api/sales/returns/${idToEdit}`), {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    items: activeItems.map((it) => ({
+                        variant_id: it.variant_id,
+                        packaging_type_id: it.packaging_type_id,
+                        quantity: parseFloat(it.quantity),
+                        refund_price: parseFloat(it.refund_price) || 0
+                    })),
+                    return_type: editReturnType,
+                    refund_method: editRefundMethod,
+                    remarks: editRemarks
+                })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Failed to update return');
+            setEditMode(false);
+            await fetchReturnDetails(idToEdit);
+            setWaFeedback({ type: 'success', text: `Credit Note #${cnNumber} updated and stock/ledger synced!` });
+            if (typeof onUpdated === 'function') onUpdated();
+        } catch (err) {
+            setWaFeedback({ type: 'error', text: err.message });
+        } finally {
+            setSavingEdit(false);
+        }
+    };
+
+    // 5. Admin-only Delete Return
+    const handleConfirmDeleteReturn = async () => {
+        const idToDelete = creditNote?.id || returnId;
+        if (!isAdmin || !idToDelete || deletingReturn) return;
+        setDeletingReturn(true);
+        setWaFeedback(null);
+        try {
+            const res = await fetch(apiUrl(`/api/sales/returns/${idToDelete}`), { method: 'DELETE' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Failed to delete return');
+            setConfirmDeleteOpen(false);
+            if (typeof onUpdated === 'function') onUpdated();
+            onClose();
+        } catch (err) {
+            setWaFeedback({ type: 'error', text: err.message });
+        } finally {
+            setDeletingReturn(false);
+        }
+    };
+
     return (
         <div className="fixed inset-0 bg-black/65 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
             <div className="bg-white rounded-3xl max-w-3xl w-full flex flex-col shadow-2xl border border-gray-200 overflow-hidden my-4 max-h-[94vh]">
@@ -208,6 +303,28 @@ export default function CreditNoteModal({
                     </div>
 
                     <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+                        {isAdmin && creditNote?.status !== 'void' && (
+                            <>
+                                <button
+                                    type="button"
+                                    onClick={() => { setEditMode((v) => !v); setConfirmDeleteOpen(false); }}
+                                    className={`px-2.5 py-1 rounded-lg font-bold text-[11px] transition-all flex items-center gap-1 cursor-pointer border ${editMode ? 'bg-[#0B3B7B] text-white border-[#0B3B7B]' : 'bg-blue-50 text-[#0B3B7B] border-blue-200 hover:bg-blue-100'}`}
+                                    title="Edit Sales Return (Admin)"
+                                >
+                                    <IconEdit className="w-3 h-3" />
+                                    <span>{editMode ? 'Viewing Edit' : 'Edit'}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => { setConfirmDeleteOpen(true); setEditMode(false); }}
+                                    className="px-2.5 py-1 rounded-lg font-bold text-[11px] bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition-all flex items-center gap-1 cursor-pointer"
+                                    title="Delete & Reverse Sales Return (Admin)"
+                                >
+                                    <IconTrash className="w-3 h-3" />
+                                    <span>Delete</span>
+                                </button>
+                            </>
+                        )}
                         <button
                             type="button"
                             onClick={handleDownloadPdf}
@@ -253,6 +370,134 @@ export default function CreditNoteModal({
                 </div>
 
                 {/* Feedback Alert if WhatsApp sent */}
+                {isAdmin && confirmDeleteOpen && (
+                    <div className="mx-4 mt-3 p-3.5 rounded-2xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                        <div>
+                            <div className="font-black text-rose-800">Delete Sales Return #{cnNumber}?</div>
+                            <div className="text-rose-700 text-[11px]">
+                                This removes the return, reverses stock (if saleable), restores customer balance / removes cash refund, and deletes the ledger row.
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                            <button
+                                type="button"
+                                disabled={deletingReturn}
+                                onClick={() => setConfirmDeleteOpen(false)}
+                                className="px-3 py-1.5 rounded-lg border border-gray-300 bg-white text-gray-700 font-bold cursor-pointer"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                disabled={deletingReturn}
+                                onClick={handleConfirmDeleteReturn}
+                                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                            >
+                                {deletingReturn ? 'Deleting...' : 'Yes, Delete Return'}
+                            </button>
+                        </div>
+                    </div>
+                )}
+
+                {isAdmin && editMode && (
+                    <form onSubmit={handleSaveEditReturn} className="mx-4 mt-3 p-4 rounded-2xl bg-blue-50/50 border border-blue-200 space-y-3 text-xs overflow-y-auto max-h-[60vh]">
+                        <div className="flex items-center justify-between">
+                            <span className="font-black text-[#0B3B7B]">Edit Sales Return #{cnNumber} (Admin)</span>
+                            <span className="font-mono font-black text-rose-700">
+                                Total: Rs. {Math.round(editItems.reduce((s, it) => s + ((parseFloat(it.quantity) || 0) * (parseFloat(it.refund_price) || 0)), 0)).toLocaleString()}
+                            </span>
+                        </div>
+                        <div className="space-y-2">
+                            {editItems.map((it, idx) => (
+                                <div key={idx} className="p-2.5 rounded-xl bg-white border border-gray-200 grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+                                    <div className="font-bold text-gray-900">
+                                        {it.product_name} <span className="text-gray-400 font-normal">({it.packaging_name || 'Unit'})</span>
+                                    </div>
+                                    <div>
+                                        <label className="block text-[10px] font-bold text-gray-500">Return Qty</label>
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            step="any"
+                                            value={it.quantity}
+                                            onChange={(e) => {
+                                                const u = [...editItems];
+                                                u[idx].quantity = parseFloat(e.target.value) || 0;
+                                                setEditItems(u);
+                                            }}
+                                            className="w-full p-1.5 border border-gray-200 rounded-lg font-bold text-center"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-[10px] font-bold text-gray-500">Refund Rate (Rs.)</label>
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            step="any"
+                                            value={it.refund_price}
+                                            onChange={(e) => {
+                                                const u = [...editItems];
+                                                u[idx].refund_price = parseFloat(e.target.value) || 0;
+                                                setEditItems(u);
+                                            }}
+                                            className="w-full p-1.5 border border-gray-200 rounded-lg font-bold text-right font-mono text-rose-700"
+                                        />
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                                <label className="block font-bold text-gray-700 mb-1">Stock Condition</label>
+                                <select
+                                    value={editReturnType}
+                                    onChange={(e) => setEditReturnType(e.target.value)}
+                                    className="w-full p-2 border border-gray-200 rounded-xl bg-white font-bold"
+                                >
+                                    <option value="saleable">Saleable (Restock Inventory)</option>
+                                    <option value="damaged">Damaged / Scrap (No Restock)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label className="block font-bold text-gray-700 mb-1">Refund Settlement</label>
+                                <select
+                                    value={editRefundMethod}
+                                    onChange={(e) => setEditRefundMethod(e.target.value)}
+                                    className="w-full p-2 border border-gray-200 rounded-xl bg-white font-bold"
+                                >
+                                    <option value="credit">Khata Credit (Reduce Customer Balance)</option>
+                                    <option value="cash">Cash Refund Paid Out (Drawer)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div>
+                            <label className="block font-bold text-gray-700 mb-1">Remarks</label>
+                            <input
+                                type="text"
+                                value={editRemarks}
+                                onChange={(e) => setEditRemarks(e.target.value)}
+                                className="w-full p-2 border border-gray-200 rounded-xl bg-white font-medium"
+                            />
+                        </div>
+                        <div className="flex justify-end gap-2">
+                            <button
+                                type="button"
+                                disabled={savingEdit}
+                                onClick={() => setEditMode(false)}
+                                className="px-3.5 py-1.5 rounded-xl border border-gray-300 bg-white text-gray-700 font-bold cursor-pointer"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={savingEdit}
+                                className="px-4 py-1.5 rounded-xl bg-[#0B3B7B] hover:bg-[#072B5C] text-white font-bold cursor-pointer disabled:opacity-50"
+                            >
+                                {savingEdit ? 'Saving...' : 'Save Changes'}
+                            </button>
+                        </div>
+                    </form>
+                )}
                 {waFeedback && (
                     <div className={`px-4 py-1.5 text-[11px] font-bold border-b flex justify-between items-center ${
                         waFeedback.type === 'success' 
@@ -388,7 +633,68 @@ export default function CreditNoteModal({
                                                 const amount = rate * qty;
                                                 const sku = it.sku;
 
-                                                return (
+                                                // 4. Admin-only Save Edited Return
+    const handleSaveEditReturn = async (e) => {
+        e.preventDefault();
+        const idToEdit = creditNote?.id || returnId;
+        if (!isAdmin || !idToEdit || savingEdit) return;
+        const activeItems = editItems.filter((it) => (parseFloat(it.quantity) || 0) > 0);
+        if (activeItems.length === 0) {
+            setWaFeedback({ type: 'error', text: 'At least one item must have a quantity greater than 0.' });
+            return;
+        }
+        setSavingEdit(true);
+        setWaFeedback(null);
+        try {
+            const res = await fetch(apiUrl(`/api/sales/returns/${idToEdit}`), {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    items: activeItems.map((it) => ({
+                        variant_id: it.variant_id,
+                        packaging_type_id: it.packaging_type_id,
+                        quantity: parseFloat(it.quantity),
+                        refund_price: parseFloat(it.refund_price) || 0
+                    })),
+                    return_type: editReturnType,
+                    refund_method: editRefundMethod,
+                    remarks: editRemarks
+                })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Failed to update return');
+            setEditMode(false);
+            await fetchReturnDetails(idToEdit);
+            setWaFeedback({ type: 'success', text: `Credit Note #${cnNumber} updated and stock/ledger synced!` });
+            if (typeof onUpdated === 'function') onUpdated();
+        } catch (err) {
+            setWaFeedback({ type: 'error', text: err.message });
+        } finally {
+            setSavingEdit(false);
+        }
+    };
+
+    // 5. Admin-only Delete Return
+    const handleConfirmDeleteReturn = async () => {
+        const idToDelete = creditNote?.id || returnId;
+        if (!isAdmin || !idToDelete || deletingReturn) return;
+        setDeletingReturn(true);
+        setWaFeedback(null);
+        try {
+            const res = await fetch(apiUrl(`/api/sales/returns/${idToDelete}`), { method: 'DELETE' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Failed to delete return');
+            setConfirmDeleteOpen(false);
+            if (typeof onUpdated === 'function') onUpdated();
+            onClose();
+        } catch (err) {
+            setWaFeedback({ type: 'error', text: err.message });
+        } finally {
+            setDeletingReturn(false);
+        }
+    };
+
+    return (
                                                     <tr key={idx} className="hover:bg-gray-50/50">
                                                         <td className="py-2 px-2.5 text-center text-gray-500 font-mono text-[10px]">
                                                             {idx + 1}
