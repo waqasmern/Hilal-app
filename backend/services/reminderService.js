@@ -375,9 +375,18 @@ function generateCustomerLedgerPdf(shopName, customer, ledgerEntries, bankAccoun
             }
         }
 
-        const rawDesc = String(row.description || (row.type === 'charge' ? `Invoice #${row.sale_id || ''}` : ''))
+        let rawDesc = String(row.description || (row.type === 'charge' ? `Invoice #${row.sale_id || ''}` : ''))
             .replace(/\bWholesale\s+/gi, '')
+            .replace(/\bFIFO\s+/gi, '')
+            .replace(/\s{2,}/g, ' ')
             .trim();
+        if (/^payment\s+received\b/i.test(rawDesc)) {
+            rawDesc = 'Payment received' + rawDesc.slice('payment received'.length);
+        } else if (/^payment\s+from\b/i.test(rawDesc)) {
+            rawDesc = 'Payment received from' + rawDesc.slice('payment from'.length);
+        } else if (rawDesc.length > 0 && rawDesc[0] === rawDesc[0].toLowerCase()) {
+            rawDesc = rawDesc.charAt(0).toUpperCase() + rawDesc.slice(1);
+        }
         const transLines = wrapText(transType, 82, '/F1', 9, 2);
         const descLines = wrapText(rawDesc, 152, '/F1', 8.8, 4);
         const lineCount = Math.max(1, transLines.length, descLines.length);

@@ -146,8 +146,10 @@ export default function SuppliersPage() {
         notes: ''
     });
 
-    // Form: Add / Edit Multi-Item Purchase Bill (Stock Inward)
+    // Form: Add / Edit Multi-Item Purchase Bill (Stock Inward) or Direct Purchase Bill (No Inventory)
     const [editingSupplierBillId, setEditingSupplierBillId] = useState(null);
+    const [billMode, setBillMode] = useState('items'); // 'items' | 'direct'
+    const [billDirectAmount, setBillDirectAmount] = useState('');
     const [billInvoiceNo, setBillInvoiceNo] = useState('');
     const [billInvoiceDate, setBillInvoiceDate] = useState(() => getTodayYMD());
     const [billItems, setBillItems] = useState([]);
@@ -737,13 +739,17 @@ export default function SuppliersPage() {
         }
     };
 
-    // Open Add Bill Modal for a specific supplier with multi-item support
-    const handleOpenAddBill = async (supplier) => {
+    // Open Add Bill Modal for a specific supplier (supports both Direct Bill without inventory & Multi-Item Stock Inward)
+    const handleOpenAddBill = async (supplier, initialMode = 'items') => {
         const sup = supplier || activeSupplier;
         if (!sup) return;
         setActiveSupplier(sup);
         setEditingSupplierBillId(null);
-        const randomInvoice = `INV-${Date.now().toString().slice(-5)}`;
+        setBillMode(initialMode === 'direct' ? 'direct' : 'items');
+        setBillDirectAmount('');
+        const randomInvoice = initialMode === 'direct'
+            ? `DPB-${Date.now().toString().slice(-5)}`
+            : `INV-${Date.now().toString().slice(-5)}`;
         setBillInvoiceNo(randomInvoice);
         setBillInvoiceDate(getTodayYMD());
         setBillAmountPaid('0');
@@ -751,6 +757,12 @@ export default function SuppliersPage() {
         setBillNotes('');
         setProductSearchModalOpen(false);
         setProductSearchTargetRowIndex(null);
+
+        if (initialMode === 'direct') {
+            setBillItems([]);
+            setAddBillModalOpen(true);
+            return;
+        }
 
         let prods = products.length > 0 ? products : globalProductsCache;
         if (!prods || prods.length === 0) {
@@ -812,6 +824,13 @@ export default function SuppliersPage() {
                 };
             });
             setBillItems(mappedItems);
+            if (mappedItems.length === 0) {
+                setBillMode('direct');
+                setBillDirectAmount(String(detail.net_amount || detail.gross_amount || ''));
+            } else {
+                setBillMode('items');
+                setBillDirectAmount('');
+            }
             setAddBillModalOpen(true);
         } catch (err) {
             showAlert('Error loading purchase bill: ' + err.message, 'error');
@@ -923,25 +942,37 @@ export default function SuppliersPage() {
         setBillItems(billItems.filter((_, i) => i !== index));
     };
 
-    // Submit Multi-Item Stock Inward / Purchase Bill
+    // Submit Multi-Item Stock Inward / Direct Purchase Bill
     const handleSubmitMultiBill = async (e) => {
         e.preventDefault();
-        if (billItems.length === 0) return showAlert('Please add at least one item to the bill', 'warning');
+        const isDirect = billMode === 'direct';
 
-        const formattedItems = billItems.map(it => {
-            const prod = products.find(p => p.variant_id === it.variant_id);
-            const pack = prod?.packagings?.find(pk => pk.packaging_type_id === it.packaging_type_id);
-            return {
-                variant_id: it.variant_id,
-                packaging_type_id: it.packaging_type_id,
-                quantity: parseFloat(it.quantity) || 1,
-                purchase_price: parseFloat(it.purchase_price) || 0,
-                conversion_factor: pack?.conversion_factor || it.conversion_factor || 1,
-                total: (parseFloat(it.quantity) || 1) * (parseFloat(it.purchase_price) || 0)
-            };
-        });
+        let formattedItems = [];
+        let totalGross = 0;
 
-        const totalGross = formattedItems.reduce((sum, it) => sum + it.total, 0);
+        if (isDirect) {
+            const directAmt = parseFloat(billDirectAmount);
+            if (isNaN(directAmt) || directAmt <= 0) {
+                return showAlert('Please enter a valid positive bill amount.', 'warning', 'Invalid Amount');
+            }
+            totalGross = directAmt;
+        } else {
+            if (billItems.length === 0) return showAlert('Please add at least one item to the bill', 'warning');
+            formattedItems = billItems.map(it => {
+                const prod = products.find(p => p.variant_id === it.variant_id);
+                const pack = prod?.packagings?.find(pk => pk.packaging_type_id === it.packaging_type_id);
+                return {
+                    variant_id: it.variant_id,
+                    packaging_type_id: it.packaging_type_id,
+                    quantity: parseFloat(it.quantity) || 1,
+                    purchase_price: parseFloat(it.purchase_price) || 0,
+                    conversion_factor: pack?.conversion_factor || it.conversion_factor || 1,
+                    total: (parseFloat(it.quantity) || 1) * (parseFloat(it.purchase_price) || 0)
+                };
+            });
+            totalGross = formattedItems.reduce((sum, it) => sum + it.total, 0);
+        }
+
         const paid = parseFloat(billAmountPaid) || 0;
 
         try {
@@ -968,6 +999,7 @@ export default function SuppliersPage() {
                     amount_paid: paid,
                     payment_method: billPaymentMethod,
                     notes: billNotes,
+                    is_direct_bill: isDirect,
                     items: formattedItems
                 })
             });
@@ -981,10 +1013,12 @@ export default function SuppliersPage() {
                 setLedgerModalOpen(true);
                 showAlert(
                     isEditing
-                        ? `Purchase bill "${billInvoiceNo}" updated! Stock and supplier ledger recalculated.`
-                        : `Stock inward bill "${billInvoiceNo}" with ${formattedItems.length} item(s) recorded successfully for ${activeSupplier.name}!`,
+                        ? `Purchase bill "${billInvoiceNo}" updated! Supplier ledger recalculated.`
+                        : isDirect
+                            ? `Direct purchase bill "${billInvoiceNo}" (Rs. ${totalGross.toLocaleString()}) recorded for ${activeSupplier.name}!`
+                            : `Stock inward bill "${billInvoiceNo}" with ${formattedItems.length} item(s) recorded successfully for ${activeSupplier.name}!`,
                     'success',
-                    isEditing ? 'Purchase Bill Updated' : 'Stock Inward Bill Saved'
+                    isEditing ? 'Purchase Bill Updated' : (isDirect ? 'Direct Purchase Bill Saved' : 'Stock Inward Bill Saved')
                 );
             } else {
                 const data = await res.json();
@@ -2264,10 +2298,13 @@ export default function SuppliersPage() {
             )}
 
             {/* ───────────────────────────────────────────────────────────── */}
-            {/* MODAL 3: ADD PURCHASE BILL (Multi-Item Stock Inward for Supplier) */}
+            {/* MODAL 3: ADD PURCHASE BILL (Direct Bill or Multi-Item Stock Inward) */}
             {/* ───────────────────────────────────────────────────────────── */}
             {addBillModalOpen && activeSupplier && (() => {
-                const totalGross = billItems.reduce((sum, it) => sum + (parseFloat(it.total) || 0), 0);
+                const isDirect = billMode === 'direct';
+                const totalGross = isDirect
+                    ? (parseFloat(billDirectAmount) || 0)
+                    : billItems.reduce((sum, it) => sum + (parseFloat(it.total) || 0), 0);
                 const paidAmt = parseFloat(billAmountPaid) || 0;
                 const addedToDue = Math.max(0, totalGross - paidAmt);
 
@@ -2283,19 +2320,63 @@ export default function SuppliersPage() {
                                     <div className="min-w-0">
                                         <div className="flex items-center gap-2 flex-wrap">
                                             <h3 className="font-semibold text-gray-800 text-sm truncate">
-                                                {editingSupplierBillId ? 'Edit Purchase Bill (Admin)' : 'Add Purchase Bill (Stock Inward)'}
+                                                {editingSupplierBillId
+                                                    ? (isDirect ? 'Edit Direct Purchase Bill (Admin)' : 'Edit Purchase Bill (Admin)')
+                                                    : (isDirect ? 'Add Direct Purchase Bill' : 'Add Purchase Bill (Stock Inward)')}
                                             </h3>
                                             <span className="px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-[10.5px] font-medium text-[#0B3B7B] truncate">
                                                 {activeSupplier.name} ({activeSupplier.company_name || 'Vendor'})
                                             </span>
                                         </div>
-                                        <p className="text-[10.5px] text-gray-400 font-normal">Record incoming multi-item stock shipment and adjust supplier payable dues</p>
+                                        <p className="text-[10.5px] text-gray-400 font-normal">
+                                            {isDirect
+                                                ? 'Record a supplier bill directly to ledger & payable balance without selecting inventory items'
+                                                : 'Record incoming multi-item stock shipment and adjust supplier payable dues'}
+                                        </p>
                                     </div>
                                 </div>
                                 <button type="button" onClick={() => setAddBillModalOpen(false)} className="text-gray-400 hover:text-gray-600 p-1 cursor-pointer rounded-lg hover:bg-gray-100 transition-colors shrink-0">
                                     <IconClose className="w-4 h-4" />
                                 </button>
                             </div>
+
+                            {/* Bill Type Mode Switcher (Direct Bill vs Inventory Stock Inward) */}
+                            {!editingSupplierBillId && (
+                                <div className="grid grid-cols-2 gap-1.5 p-1 bg-gray-100 rounded-xl border border-gray-200 shrink-0">
+                                    <button
+                                        type="button"
+                                        onClick={() => setBillMode('direct')}
+                                        className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${isDirect ? 'bg-[#0B3B7B] text-white shadow-xs' : 'text-gray-600 hover:text-gray-900'}`}
+                                    >
+                                        Direct Purchase Bill (No Inventory)
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={async () => {
+                                            setBillMode('items');
+                                            if (billItems.length === 0) {
+                                                let prods = products.length > 0 ? products : globalProductsCache;
+                                                if (!prods || prods.length === 0) prods = await fetchProducts();
+                                                if (prods && prods.length > 0) {
+                                                    const firstProd = prods[0];
+                                                    const defaultPack = firstProd.packagings?.[0] || { packaging_type_id: 1, purchase_price: 500, conversion_factor: 1 };
+                                                    setBillItems([{
+                                                        variant_id: firstProd.variant_id,
+                                                        packaging_type_id: defaultPack.packaging_type_id,
+                                                        quantity: '10',
+                                                        purchase_price: String(defaultPack.purchase_price || 500),
+                                                        conversion_factor: defaultPack.conversion_factor || 1,
+                                                        total: 10 * (defaultPack.purchase_price || 500)
+                                                    }]);
+                                                }
+                                            }
+                                        }}
+                                        className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${!isDirect ? 'bg-[#0B3B7B] text-white shadow-xs' : 'text-gray-600 hover:text-gray-900'}`}
+                                    >
+                                        With Inventory Items (Stock Inward)
+                                    </button>
+                                </div>
+                            )}
 
                             <div className="space-y-2.5 text-xs overflow-y-auto flex-1 pr-0.5">
                                 {/* Bill Meta Information Strip */}
@@ -2333,7 +2414,30 @@ export default function SuppliersPage() {
                                     </div>
                                 </div>
 
-                                {/* Multi-Item Products Table */}
+                                {/* Direct Bill Amount Entry OR Multi-Item Products Table */}
+                                {isDirect ? (
+                                    <div className="p-4 bg-blue-50/40 rounded-xl border border-blue-200/80 space-y-3">
+                                        <div>
+                                            <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                                                Total Bill Amount (Rs.) *
+                                            </label>
+                                            <input
+                                                type="number"
+                                                required
+                                                min="1"
+                                                step="any"
+                                                value={billDirectAmount}
+                                                onChange={(e) => setBillDirectAmount(e.target.value)}
+                                                placeholder="Enter total supplier bill amount (e.g. 50000)"
+                                                className="w-full py-2.5 px-3 bg-white border border-blue-300 rounded-xl font-black font-mono text-base text-gray-900 focus:outline-none focus:ring-2 focus:ring-[#0B3B7B]"
+                                                autoFocus
+                                            />
+                                        </div>
+                                        <p className="text-[11px] text-gray-600">
+                                            This bill will be added directly to <strong>{activeSupplier.name}</strong>&apos;s Ledger &amp; Payable Balance without modifying inventory stock.
+                                        </p>
+                                    </div>
+                                ) : (
                                 <div className="border border-gray-200 rounded-xl overflow-hidden shadow-2xs">
                                     <div className="bg-gray-50 px-3 py-1.5 border-b border-gray-200 flex justify-between items-center">
                                         <span className="font-semibold text-gray-700 text-xs">
@@ -2455,6 +2559,7 @@ export default function SuppliersPage() {
                                         </table>
                                     </div>
                                 </div>
+                                )}
 
                                 {/* Payment Details & Totals Calculation */}
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
@@ -2521,7 +2626,13 @@ export default function SuppliersPage() {
                                     className="w-full sm:flex-1 py-2 rounded-xl font-medium text-xs bg-[#16A34A] hover:bg-[#15803D] text-white shadow-md transition-all cursor-pointer flex items-center justify-center gap-1.5 active:scale-95"
                                 >
                                     <IconCheck className="w-4 h-4 text-white" />
-                                    <span>Save Inward Bill ({billItems.length} items)</span>
+                                    <span>
+                                        {editingSupplierBillId
+                                            ? 'Update Purchase Bill'
+                                            : isDirect
+                                                ? 'Save Direct Purchase Bill'
+                                                : `Save Inward Bill (${billItems.length} items)`}
+                                    </span>
                                 </button>
                             </div>
                         </form>
@@ -2597,7 +2708,17 @@ export default function SuppliersPage() {
                                 <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                                     <button
                                         type="button"
-                                        onClick={() => handleOpenAddBill(activeSupplier)}
+                                        onClick={() => handleOpenAddBill(activeSupplier, 'direct')}
+                                        className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold shadow-md transition-all flex items-center gap-1.5 cursor-pointer bg-amber-600 hover:bg-amber-700 text-white"
+                                        title="Add a direct purchase bill without selecting inventory items"
+                                    >
+                                        <IconBill className="w-3.5 h-3.5 text-white" />
+                                        <span>+ Direct Bill</span>
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        onClick={() => handleOpenAddBill(activeSupplier, 'items')}
                                         className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold shadow-md transition-all flex items-center gap-1.5 cursor-pointer bg-[#0B3B7B] hover:bg-[#072B5C] text-white"
                                         title="Inward stock / record purchase invoice with multiple items"
                                     >

@@ -126,7 +126,7 @@ export async function triggerPrint(html, silentMode = false, printerName = null,
 
     // 2. LOCAL DEVICE PRINTER MODE (Uses this device's own local printer override if configured)
     let effectivePrinter = printerName;
-    if (format === 'a4' && devicePrefs.localA4Printer) {
+    if (format === 'a4' && devicePrefs.localA4Printer && devicePrefs.localA4Printer !== 'same_as_thermal') {
         effectivePrinter = devicePrefs.localA4Printer;
     } else if (format !== 'a4' && devicePrefs.localThermalPrinter) {
         effectivePrinter = devicePrefs.localThermalPrinter;
@@ -545,15 +545,16 @@ export async function printA4DomElement(element, options = {}) {
             padding: 0;
         }
         html, body {
-            width: 210mm;
+            width: 100%;
+            margin: 0;
+            padding: 0;
             background: #ffffff;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
         }
         .a4-print-page {
-            width: 210mm;
-            min-height: 297mm;
-            padding: 8mm;
+            width: 100%;
+            padding: 4mm 5mm;
             background: #ffffff;
             display: flex;
             justify-content: center;
@@ -566,12 +567,12 @@ export async function printA4DomElement(element, options = {}) {
             break-after: auto;
         }
         .a4-print-page img {
-            width: 194mm;
-            max-width: 100%;
+            width: 100%;
             height: auto;
-            max-height: 281mm;
+            max-height: 276mm;
             object-fit: contain;
             display: block;
+            margin: 0 auto;
         }
     </style>
 </head>
@@ -1119,7 +1120,7 @@ export function generateWholesaleInvoiceA4Html(inv, settings = {}, prevBal = 0, 
     // Customer info
     const customerName = (inv.customer_name || inv.walkin_name || 'Walk-in Customer').trim();
     const businessName = (inv.business_name || inv.customer_business || '').trim();
-    const fullCustomerTitle = businessName ? `${customerName} (${businessName})` : customerName;
+    const fullCustomerTitle = businessName || customerName;
     const customerPhone = (inv.customer_phone || inv.customer_mobile || inv.walkin_phone || inv.phone || '').trim();
     const customerAddress = (inv.customer_address || inv.walkin_address || inv.address || '').trim();
     const remarks = (inv.remarks || '').trim();
@@ -1287,13 +1288,7 @@ export function generateWholesaleInvoiceA4Html(inv, settings = {}, prevBal = 0, 
         const pageRowsHtml = pageItems.map((it, i) => renderItemRow(it, startIdx + i + 1)).join('');
 
         // Filler rows for single page or last page with few items so layout is balanced
-        const emptyRowsHtml = (isLastPage && pageItems.length < 5) ? Array.from({ length: 5 - pageItems.length }).map((_, i) => `
-            <tr style="border-bottom: 1px solid #f3f4f6; height: 26px;">
-                <td style="padding: 5px 6px; text-align: center; color: #d1d5db; font-family: monospace; font-size: 11px;">${startIdx + pageItems.length + i + 1}</td>
-                <td style="padding: 5px 8px;">&nbsp;</td>
-                <td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td>
-            </tr>
-        `).join('') : '';
+        const emptyRowsHtml = '';
 
         return `
         <div class="a4-page-container ${isLastPage ? 'is-last-page' : ''}">
@@ -1556,7 +1551,7 @@ export function generateWholesaleInvoiceA4Html(inv, settings = {}, prevBal = 0, 
     <style>
         @page {
             size: A4 portrait;
-            margin: 8mm 10mm;
+            margin: 0;
         }
         * {
             box-sizing: border-box;
@@ -1566,6 +1561,7 @@ export function generateWholesaleInvoiceA4Html(inv, settings = {}, prevBal = 0, 
         html, body {
             margin: 0;
             padding: 0;
+            width: 100%;
             background: #ffffff;
             color: #111827;
         }
@@ -1584,40 +1580,36 @@ export function generateWholesaleInvoiceA4Html(inv, settings = {}, prevBal = 0, 
             border-radius: 8px;
             padding: 12px 16px;
             background: #ffffff;
-            max-width: 100%;
-            margin: 0 auto 20px auto;
-            min-height: 272mm;
+            width: calc(100% - 10mm);
+            margin: 5mm auto;
             box-sizing: border-box;
             display: flex;
             flex-direction: column;
-            justify-content: space-between;
             page-break-after: always;
             break-after: page;
         }
         .a4-page-container:last-child {
-            margin-bottom: 0;
+            margin-bottom: 5mm;
             page-break-after: auto;
             break-after: auto;
         }
         .invoice-main-content {
-            flex-grow: 1;
             display: flex;
             flex-direction: column;
         }
         .table-wrapper {
-            flex-grow: 1;
+            margin-bottom: 12px;
         }
         .invoice-bottom-content {
-            margin-top: auto;
+            margin-top: 8px;
         }
         @media print {
             body {
                 background: none;
             }
             .a4-page-container {
-                min-height: 272mm !important;
-                height: 272mm !important;
-                margin: 0 !important;
+                width: calc(100% - 10mm) !important;
+                margin: 5mm auto !important;
                 border: 1.5px solid #111827 !important;
                 page-break-after: always !important;
                 break-after: page !important;
@@ -2075,7 +2067,26 @@ export function generateThermalReturnReceiptHtml(ret, settings = {}, cashierName
  */
 export function generateCustomerStatementA4Html(customer = {}, ledgerEntries = [], settings = {}, options = {}) {
     const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    const formatMoney = (val) => `Rs. ${Math.round(Number(val) || 0).toLocaleString()}`;
+    const formatMoney = (val) => {
+        const n = Number(val);
+        if (!Number.isFinite(n)) return '0.00';
+        return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    };
+    const cleanStatementDesc = (raw) => {
+        let s = String(raw || '')
+            .replace(/\bWholesale\s+/gi, '')
+            .replace(/\bFIFO\s+/gi, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim();
+        if (/^payment\s+received\b/i.test(s)) {
+            s = 'Payment received' + s.slice('payment received'.length);
+        } else if (/^payment\s+from\b/i.test(s)) {
+            s = 'Payment received from' + s.slice('payment from'.length);
+        } else if (s.length > 0 && s[0] === s[0].toLowerCase()) {
+            s = s.charAt(0).toUpperCase() + s.slice(1);
+        }
+        return s;
+    };
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const fmtDate = (dInput) => {
         if (!dInput) return '';
@@ -2130,7 +2141,7 @@ export function generateCustomerStatementA4Html(customer = {}, ledgerEntries = [
             let amountCol = '-';
             let paymentsCol = '-';
             if (row.type === 'opening_balance') {
-                transType = '***Opening Balance***';
+                transType = 'Opening Balance';
                 amountCol = formatMoney(amt);
             } else if (row.type === 'charge') {
                 transType = 'Invoice';
@@ -2148,19 +2159,17 @@ export function generateCustomerStatementA4Html(customer = {}, ledgerEntries = [
                 }
             }
 
-            const desc = String(row.description || (row.type === 'charge' ? `Invoice #${row.sale_id || ''}` : ''))
-                .replace(/\bWholesale\s+/gi, '')
-                .trim();
+            const desc = cleanStatementDesc(row.description || (row.type === 'charge' ? `Invoice #${row.sale_id || ''}` : ''));
             const balVal = row.running_balance !== undefined ? row.running_balance : runningCalc;
             const bg = idx % 2 === 1 ? '#f6f7f9' : '#ffffff';
 
             return `<tr style="background: ${bg};">
-                <td style="padding: 7px 8px; border-bottom: 1px solid #e5e7eb; white-space: nowrap; font-family: monospace; font-size: 11.5px; color: #333;">${esc(fmtDate(row.payment_date || row.created_at))}</td>
-                <td style="padding: 7px 8px; border-bottom: 1px solid #e5e7eb; font-weight: 600; font-size: 11.5px; color: #1f2937; white-space: nowrap;">${esc(transType)}</td>
-                <td style="padding: 7px 8px; border-bottom: 1px solid #e5e7eb; font-size: 11.5px; color: #374151;">${esc(desc)}</td>
-                <td style="padding: 7px 8px; border-bottom: 1px solid #e5e7eb; text-align: right; font-family: monospace; font-size: 11.5px; color: #1f2937; white-space: nowrap;">${esc(amountCol)}</td>
-                <td style="padding: 7px 8px; border-bottom: 1px solid #e5e7eb; text-align: right; font-family: monospace; font-size: 11.5px; color: #047857; white-space: nowrap;">${esc(paymentsCol)}</td>
-                <td style="padding: 7px 8px; border-bottom: 1px solid #e5e7eb; text-align: right; font-family: monospace; font-weight: 700; font-size: 11.5px; color: #111827; white-space: nowrap;">${esc(formatMoney(balVal))}</td>
+                <td style="padding: 7px 6px; border-bottom: 1px solid #e5e7eb; white-space: nowrap; font-size: 11px; color: #333;">${esc(fmtDate(row.payment_date || row.created_at))}</td>
+                <td style="padding: 7px 6px; border-bottom: 1px solid #e5e7eb; font-weight: 600; font-size: 11px; color: #1f2937;">${esc(transType)}</td>
+                <td style="padding: 7px 6px; border-bottom: 1px solid #e5e7eb; font-size: 11px; color: #374151; word-wrap: break-word; overflow-wrap: break-word;">${esc(desc)}</td>
+                <td style="padding: 7px 6px; border-bottom: 1px solid #e5e7eb; text-align: right; font-size: 11px; color: #1f2937; white-space: nowrap;">${esc(amountCol)}</td>
+                <td style="padding: 7px 6px; border-bottom: 1px solid #e5e7eb; text-align: right; font-size: 11px; color: #047857; white-space: nowrap;">${esc(paymentsCol)}</td>
+                <td style="padding: 7px 6px; border-bottom: 1px solid #e5e7eb; text-align: right; font-weight: 700; font-size: 11px; color: #111827; white-space: nowrap;">${esc(formatMoney(balVal))}</td>
             </tr>`;
         }).join('');
 
@@ -2195,15 +2204,15 @@ export function generateCustomerStatementA4Html(customer = {}, ledgerEntries = [
     const totalSectionHtml = showTotalSummary ? `
         <tfoot>
             <tr style="background: #f3f4f6; border-top: 2px solid #9ca3af; border-bottom: 2px solid #9ca3af;">
-                <td colspan="3" style="padding: 9px 8px; font-weight: 800; font-size: 12.5px; color: #111827;">Total</td>
-                <td style="padding: 9px 8px; text-align: right; font-family: monospace; font-weight: 800; font-size: 12.5px; color: #111827; white-space: nowrap;">${esc(formatMoney(totalBilled))}</td>
-                <td style="padding: 9px 8px; text-align: right; font-family: monospace; font-weight: 800; font-size: 12.5px; color: #047857; white-space: nowrap;">${esc(formatMoney(totalCredits))}</td>
-                <td style="padding: 9px 8px; text-align: right; font-family: monospace; font-weight: 900; font-size: 13px; color: ${closingBal > 0 ? '#b91c1c' : '#047857'}; white-space: nowrap;">${esc(formatMoney(closingBal))}</td>
+                <td colspan="3" style="padding: 8px 6px; font-weight: 800; font-size: 12px; color: #111827;">Total (PKR)</td>
+                <td style="padding: 8px 6px; text-align: right; font-weight: 800; font-size: 11.5px; color: #111827; white-space: nowrap;">${esc(formatMoney(totalBilled))}</td>
+                <td style="padding: 8px 6px; text-align: right; font-weight: 800; font-size: 11.5px; color: #047857; white-space: nowrap;">${esc(formatMoney(totalCredits))}</td>
+                <td style="padding: 8px 6px; text-align: right; font-weight: 900; font-size: 12px; color: ${closingBal > 0 ? '#b91c1c' : '#047857'}; white-space: nowrap;">${esc(formatMoney(closingBal))}</td>
             </tr>
         </tfoot>` : '';
 
     const balanceWordsHtml = showTotalSummary ? `
-        <div style="margin-top: 12px; font-size: 12px; color: #374151;">
+        <div style="margin-top: 12px; font-size: 11.5px; color: #374151;">
             <strong style="color: #4b5563;">Balance in Words:</strong>
             <strong style="color: #111827; margin-left: 6px;">${esc(wordsText)}</strong>
         </div>` : '';
@@ -2216,8 +2225,8 @@ export function generateCustomerStatementA4Html(customer = {}, ledgerEntries = [
                     <div style="flex: 1; min-width: 170px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; font-size: 10.5px; line-height: 1.45;">
                         <div style="font-weight: 800; color: #0f172a; font-size: 11px;">${esc(acc.bank_name || 'Bank')}</div>
                         ${acc.account_title ? `<div style="color: #475569;">Title: ${esc(acc.account_title)}</div>` : ''}
-                        <div style="font-weight: 700; color: #1e293b; font-family: monospace;">A/C: ${esc(acc.account_number || '')}</div>
-                        ${acc.iban ? `<div style="color: #64748b; font-family: monospace; font-size: 9.5px;">IBAN: ${esc(acc.iban)}</div>` : ''}
+                        <div style="font-weight: 700; color: #1e293b;">A/C: ${esc(acc.account_number || '')}</div>
+                        ${acc.iban ? `<div style="color: #64748b; font-size: 9.5px;">IBAN: ${esc(acc.iban)}</div>` : ''}
                     </div>
                 `).join('')}
             </div>
@@ -2229,47 +2238,69 @@ export function generateCustomerStatementA4Html(customer = {}, ledgerEntries = [
     <meta charset="utf-8" />
     <title>Statement of Accounts - ${esc(custTitle)}</title>
     <style>
-        @page { size: A4 portrait; margin: 12mm; }
-        * { box-sizing: border-box; }
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #111827; margin: 0; padding: 0; background: #ffffff; }
-        table { width: 100%; border-collapse: collapse; }
+        @page { size: A4 portrait; margin: 0; }
+        * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            background: #ffffff;
+            color: #111827;
+            font-family: Arial, "Helvetica Neue", Helvetica, "Segoe UI", sans-serif;
+            font-variant-numeric: tabular-nums;
+        }
+        .statement-page {
+            width: 100%;
+            margin: 0 auto;
+            padding: 6mm 8mm;
+        }
+        table { width: 100%; border-collapse: collapse; table-layout: fixed; }
         thead { display: table-header-group; }
         tr { page-break-inside: avoid; }
     </style>
 </head>
 <body>
+<div class="statement-page">
     <div style="text-align: right; margin-bottom: 14px;">
-        <div style="font-size: 19px; font-weight: 900; color: #111827;">${esc(shopName)}</div>
-        <div style="font-size: 12px; color: #4b5563; margin-top: 2px;">${esc(shopAddress)}</div>
-        ${shopPhone ? `<div style="font-size: 12px; color: #4b5563;">${esc(shopPhone)}</div>` : ''}
-        ${shopEmail ? `<div style="font-size: 12px; color: #4b5563;">${esc(shopEmail)}</div>` : ''}
+        <div style="font-size: 18px; font-weight: 900; color: #111827;">${esc(shopName)}</div>
+        <div style="font-size: 11.5px; color: #4b5563; margin-top: 2px;">${esc(shopAddress)}</div>
+        ${shopPhone ? `<div style="font-size: 11.5px; color: #4b5563;">${esc(shopPhone)}</div>` : ''}
+        ${shopEmail ? `<div style="font-size: 11.5px; color: #4b5563;">${esc(shopEmail)}</div>` : ''}
     </div>
 
     <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 18px;">
         <div>
-            <div style="font-size: 12px; font-weight: 700; color: #6b7280;">To</div>
-            <div style="font-size: 16px; font-weight: 800; color: #111827; margin-top: 2px;">${esc(custTitle)}</div>
-            ${custSubName ? `<div style="font-size: 12.5px; font-weight: 600; color: #374151;">${esc(custSubName)}</div>` : ''}
-            <div style="font-size: 12px; color: #4b5563; margin-top: 2px;">${esc(custAddr)}</div>
-            ${custPhone ? `<div style="font-size: 12px; color: #4b5563; font-family: monospace;">${esc(custPhone)}</div>` : ''}
+            <div style="font-size: 11.5px; font-weight: 700; color: #6b7280;">To</div>
+            <div style="font-size: 15.5px; font-weight: 800; color: #111827; margin-top: 2px;">${esc(custTitle)}</div>
+            ${custSubName ? `<div style="font-size: 12px; font-weight: 600; color: #374151;">${esc(custSubName)}</div>` : ''}
+            <div style="font-size: 11.5px; color: #4b5563; margin-top: 2px;">${esc(custAddr)}</div>
+            ${custPhone ? `<div style="font-size: 11.5px; color: #4b5563;">${esc(custPhone)}</div>` : ''}
         </div>
-        <div style="text-align: right; min-width: 240px;">
-            <div style="font-size: 22px; font-weight: 900; color: #111827; letter-spacing: -0.3px;">Statement of Accounts</div>
-            <div style="border-top: 1.5px solid #111827; border-bottom: 1.5px solid #111827; padding: 5px 0; margin-top: 6px; font-size: 12px; font-weight: 600; color: #374151;">
+        <div style="text-align: right; min-width: 230px;">
+            <div style="font-size: 21px; font-weight: 900; color: #111827; letter-spacing: -0.3px;">Statement of Accounts</div>
+            <div style="border-top: 1.5px solid #111827; border-bottom: 1.5px solid #111827; padding: 5px 0; margin-top: 6px; font-size: 11.5px; font-weight: 600; color: #374151;">
                 ${esc(rangeFrom)} To ${esc(rangeTo)}
             </div>
         </div>
     </div>
 
     <table>
+        <colgroup>
+            <col style="width: 13%;" />
+            <col style="width: 17%;" />
+            <col style="width: 31%;" />
+            <col style="width: 13%;" />
+            <col style="width: 13%;" />
+            <col style="width: 13%;" />
+        </colgroup>
         <thead>
             <tr style="background: #373737; color: #ffffff;">
-                <th style="padding: 8px; text-align: left; font-size: 11.5px; font-weight: 700;">Date</th>
-                <th style="padding: 8px; text-align: left; font-size: 11.5px; font-weight: 700;">Transactions</th>
-                <th style="padding: 8px; text-align: left; font-size: 11.5px; font-weight: 700;">Details</th>
-                <th style="padding: 8px; text-align: right; font-size: 11.5px; font-weight: 700;">Amount</th>
-                <th style="padding: 8px; text-align: right; font-size: 11.5px; font-weight: 700;">Payments</th>
-                <th style="padding: 8px; text-align: right; font-size: 11.5px; font-weight: 700;">Balance</th>
+                <th style="padding: 8px 6px; text-align: left; font-size: 11px; font-weight: 700;">Date</th>
+                <th style="padding: 8px 6px; text-align: left; font-size: 11px; font-weight: 700;">Transactions</th>
+                <th style="padding: 8px 6px; text-align: left; font-size: 11px; font-weight: 700;">Details</th>
+                <th style="padding: 8px 6px; text-align: right; font-size: 11px; font-weight: 700;">Amount</th>
+                <th style="padding: 8px 6px; text-align: right; font-size: 11px; font-weight: 700;">Payments</th>
+                <th style="padding: 8px 6px; text-align: right; font-size: 11px; font-weight: 700;">Balance</th>
             </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
@@ -2286,6 +2317,7 @@ export function generateCustomerStatementA4Html(customer = {}, ledgerEntries = [
             <span>Authorized Signature &amp; Stamp: ______________________</span>
         </div>
     </div>
+</div>
     <script>window.onload = function() { window.print(); window.close(); }</script>
 </body>
 </html>`;

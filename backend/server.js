@@ -4610,21 +4610,35 @@ app.post('/api/purchases', authenticateToken, async (req, res) => {
         net_amount,
         amount_paid,
         payment_method,
-        invoice_date
+        invoice_date,
+        notes,
+        is_direct_bill
     } = req.body;
 
-    if (!supplier_id || !Array.isArray(items) || items.length === 0 || !net_amount) {
+    const normalizedItems = Array.isArray(items) ? items : [];
+    const isDirectBill = Boolean(is_direct_bill) || normalizedItems.length === 0;
+    const netAmtNum = parseFloat(net_amount) || 0;
+    const grossAmtNum = parseFloat(gross_amount) || netAmtNum;
+    const paidAmtNum = parseFloat(amount_paid) || 0;
+    const cleanNotes = String(notes || '').trim();
+
+    if (!supplier_id || netAmtNum <= 0) {
+        return res.status(400).json({ error: 'Supplier and valid bill amount are required' });
+    }
+    if (!isDirectBill && normalizedItems.length === 0) {
         return res.status(400).json({ error: 'Supplier, items, and net amount required' });
     }
 
-    let factorMap;
-    try {
-        factorMap = await resolveServerConversionFactors(items);
-    } catch (fErr) {
-        return res.status(500).json({ error: fErr.message });
+    let factorMap = new Map();
+    if (!isDirectBill && normalizedItems.length > 0) {
+        try {
+            factorMap = await resolveServerConversionFactors(normalizedItems);
+        } catch (fErr) {
+            return res.status(500).json({ error: fErr.message });
+        }
     }
 
-    const remainingBalance = net_amount - (amount_paid || 0);
+    const remainingBalance = Math.max(0, netAmtNum - paidAmtNum);
 
     db.serialize(() => {
         db.run("BEGIN TRANSACTION");
@@ -4639,7 +4653,7 @@ app.post('/api/purchases', authenticateToken, async (req, res) => {
 ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?)`,
             [
                 purchaseUUID, supplier_invoice_no || '', supplier_id, req.user.id, 'DEVICE-CASHIER-01',
-                gross_amount || 0, discount || 0, additional_charges || 0, net_amount, amount_paid || 0,
+                grossAmtNum, discount || 0, additional_charges || 0, netAmtNum, paidAmtNum,
                 remainingBalance, payment_method || 'cash', nowDate, nowTime
             ],
             function (err) {
@@ -4649,54 +4663,60 @@ app.post('/api/purchases', authenticateToken, async (req, res) => {
                 }
                 const purchaseId = this.lastID;
 
-                const itemStmt = db.prepare(`
-                    INSERT INTO purchase_items(uuid, purchase_id, variant_id, packaging_type_id, quantity, purchase_price, total)
+                if (!isDirectBill && normalizedItems.length > 0) {
+                    const itemStmt = db.prepare(`
+                        INSERT INTO purchase_items(uuid, purchase_id, variant_id, packaging_type_id, quantity, purchase_price, total)
 VALUES(?, ?, ?, ?, ?, ?, ?)
     `);
 
-                const movementStmt = db.prepare(`
-                    INSERT INTO stock_movements(uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, reference_id, reference_type, user_id)
+                    const movementStmt = db.prepare(`
+                        INSERT INTO stock_movements(uuid, variant_id, packaging_type_id, movement_type, quantity, equivalent_qty, quantity_delta, reference_id, reference_type, user_id)
 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                `);
+                    `);
 
-                items.forEach(item => {
-                    itemStmt.run(generateUUID(), purchaseId, item.variant_id, item.packaging_type_id, item.quantity, item.purchase_price, item.total);
+                    normalizedItems.forEach(item => {
+                        itemStmt.run(generateUUID(), purchaseId, item.variant_id, item.packaging_type_id, item.quantity, item.purchase_price, item.total);
 
-                    // Add Stock using authoritative server-side packaging conversion factor
-                    const factor = getAuthoritativeFactor(factorMap, item.variant_id, item.packaging_type_id);
-                    const equivalentQty = (parseFloat(item.quantity) || 0) * factor;
+                        // Add Stock using authoritative server-side packaging conversion factor
+                        const factor = getAuthoritativeFactor(factorMap, item.variant_id, item.packaging_type_id);
+                        const equivalentQty = (parseFloat(item.quantity) || 0) * factor;
 
-                    db.run(`UPDATE product_variants SET current_stock = current_stock + ? WHERE id = ? `, [equivalentQty, item.variant_id]);
-                    db.run(`UPDATE inventory_stock SET quantity = quantity + ? WHERE variant_id = ? `, [equivalentQty, item.variant_id]);
+                        db.run(`UPDATE product_variants SET current_stock = current_stock + ? WHERE id = ? `, [equivalentQty, item.variant_id]);
+                        db.run(`UPDATE inventory_stock SET quantity = quantity + ? WHERE variant_id = ? `, [equivalentQty, item.variant_id]);
 
-                    if (item.purchase_price > 0 && item.packaging_type_id) {
-                        db.run(`UPDATE product_packagings SET purchase_price = ? WHERE variant_id = ? AND packaging_type_id = ? `, [item.purchase_price, item.variant_id, item.packaging_type_id]);
-                    }
+                        if (item.purchase_price > 0 && item.packaging_type_id) {
+                            db.run(`UPDATE product_packagings SET purchase_price = ? WHERE variant_id = ? AND packaging_type_id = ? `, [item.purchase_price, item.variant_id, item.packaging_type_id]);
+                        }
 
-                    movementStmt.run(generateUUID(), item.variant_id, item.packaging_type_id, 'PURCHASE', item.quantity, equivalentQty, equivalentQty, String(purchaseId), 'PURCHASE', req.user.id);
-                });
+                        movementStmt.run(generateUUID(), item.variant_id, item.packaging_type_id, 'PURCHASE', item.quantity, equivalentQty, equivalentQty, String(purchaseId), 'PURCHASE', req.user.id);
+                    });
 
-                itemStmt.finalize();
-                movementStmt.finalize();
+                    itemStmt.finalize();
+                    movementStmt.finalize();
+                }
+
+                const ledgerDesc = isDirectBill
+                    ? (cleanNotes ? `Direct Purchase Bill ${supplier_invoice_no || purchaseId} — ${cleanNotes}` : `Direct Purchase Bill ${supplier_invoice_no || purchaseId}`)
+                    : `Purchase Invoice ${supplier_invoice_no || purchaseId}`;
 
                 // Supplier Ledger Update
                 db.run(
-                    `INSERT INTO supplier_ledger(uuid, supplier_id, purchase_id, amount, type, description)
-VALUES(?, ?, ?, ?, 'purchase', ?)`,
-                    [generateUUID(), supplier_id, purchaseId, net_amount, `Purchase Invoice ${supplier_invoice_no || purchaseId} `]
+                    `INSERT INTO supplier_ledger(uuid, supplier_id, purchase_id, amount, type, description, payment_date, created_at)
+VALUES(?, ?, ?, ?, 'purchase', ?, ?, ?)`,
+                    [generateUUID(), supplier_id, purchaseId, netAmtNum, ledgerDesc, nowDate, nowTime]
                 );
 
-                if (amount_paid > 0) {
+                if (paidAmtNum > 0) {
                     db.run(
-                        `INSERT INTO supplier_ledger(uuid, supplier_id, purchase_id, amount, type, description)
-VALUES(?, ?, ?, ?, 'payment', ?)`,
-                        [generateUUID(), supplier_id, purchaseId, amount_paid, `Payment for Purchase Invoice ${supplier_invoice_no || purchaseId} `]
+                        `INSERT INTO supplier_ledger(uuid, supplier_id, purchase_id, amount, type, description, payment_date, created_at)
+VALUES(?, ?, ?, ?, 'payment', ?, ?, ?)`,
+                        [generateUUID(), supplier_id, purchaseId, paidAmtNum, `Payment for ${isDirectBill ? 'Direct Purchase Bill' : 'Purchase Invoice'} ${supplier_invoice_no || purchaseId}`, nowDate, nowTime]
                     );
 
                     db.run(
-                        `INSERT INTO payments(uuid, party_type, party_id, amount, payment_method, reference_no, user_id, notes)
-VALUES(?, 'supplier', ?, ?, ?, ?, ?, ?)`,
-                        [generateUUID(), supplier_id, amount_paid, payment_method || 'cash', supplier_invoice_no || String(purchaseId), req.user.id, `Supplier Purchase Payment`]
+                        `INSERT INTO payments(uuid, party_type, party_id, amount, payment_method, reference_no, user_id, payment_date, notes, created_at)
+VALUES(?, 'supplier', ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        [generateUUID(), supplier_id, paidAmtNum, payment_method || 'cash', supplier_invoice_no || String(purchaseId), req.user.id, nowDate, cleanNotes || (isDirectBill ? 'Direct Purchase Bill Payment' : 'Supplier Purchase Payment'), nowTime]
                     );
                 }
 
@@ -4704,7 +4724,7 @@ VALUES(?, 'supplier', ?, ?, ?, ?, ?, ?)`,
 
                 db.run("COMMIT", (err) => {
                     if (err) return res.status(500).json({ error: err.message });
-                    logAudit(req.user.id, req.user.username, 'CREATE_PURCHASE', 'purchases', purchaseId, `Net Amount: ${net_amount} `);
+                    logAudit(req.user.id, req.user.username, isDirectBill ? 'CREATE_DIRECT_PURCHASE' : 'CREATE_PURCHASE', 'purchases', purchaseId, `Net Amount: ${netAmtNum}`);
                     syncEngine.enqueueSync('PURCHASE', 'purchases', purchaseId, {
                         ...req.body,
                         id: purchaseId,
@@ -4712,12 +4732,14 @@ VALUES(?, 'supplier', ?, ?, ?, ?, ?, ?)`,
                         supplier_id,
                         supplier_invoice_no,
                         invoice_date: nowDate,
-                        gross_amount: gross_amount || net_amount,
+                        gross_amount: grossAmtNum,
                         discount: discount || 0,
                         additional_charges: additional_charges || 0,
-                        net_amount,
-                        amount_paid: amount_paid || 0,
+                        net_amount: netAmtNum,
+                        amount_paid: paidAmtNum,
                         remaining_balance: remainingBalance,
+                        is_direct_bill: isDirectBill,
+                        items: normalizedItems,
                         payment_method: payment_method || 'cash',
                         created_at: getLocalNow()
                     });
@@ -4774,6 +4796,8 @@ app.put('/api/purchases/:id', authenticateToken, requireAdmin, async (req, res) 
         if (hasNewItems) {
             factorMap = await resolveServerConversionFactors(items);
             newGross = items.reduce((sum, it) => sum + ((parseFloat(it.quantity) || 0) * (parseFloat(it.purchase_price) || 0)), 0);
+        } else if (req.body.gross_amount !== undefined || req.body.net_amount !== undefined) {
+            newGross = parseFloat(req.body.gross_amount !== undefined ? req.body.gross_amount : req.body.net_amount) || 0;
         }
 
         const newNet = Math.max(0, newGross - newDiscount + newCharges);
@@ -8508,7 +8532,7 @@ app.post('/api/print/jobs', (req, res) => {
         (rows || []).forEach(r => { map[r.key] = (r.value || '').trim(); });
         let resolvedPrinter = '';
         if (format === 'a4') {
-            resolvedPrinter = map.global_server_a4_printer || map.global_server_printer || map.selected_a4_printer || '';
+            resolvedPrinter = map.global_server_a4_printer || map.selected_a4_printer || '';
         } else {
             resolvedPrinter = map.global_server_printer || map.selected_printer || '';
         }

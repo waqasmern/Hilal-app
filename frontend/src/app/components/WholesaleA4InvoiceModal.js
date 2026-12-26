@@ -433,7 +433,7 @@ export default function WholesaleA4InvoiceModal({
                             return (
                                 <div
                                     key={pageIdx}
-                                    className="a4-sheet bg-white p-4 sm:p-7 border border-gray-300 rounded-xl space-y-4 text-gray-900 text-sm font-sans shadow-xs overflow-x-hidden min-h-[1050px] flex flex-col justify-between"
+                                    className="a4-sheet bg-white p-4 sm:p-7 border border-gray-300 rounded-xl space-y-4 text-gray-900 text-sm font-sans shadow-xs overflow-x-hidden flex flex-col"
                                 >
                                     <div className="space-y-4">
                                         {/* Bill Header: Page 1 gets Full Shop Header & Billed To Customer info */}
@@ -532,7 +532,7 @@ export default function WholesaleA4InvoiceModal({
                                                     {/* Customer Details Box */}
                                                     <div className="space-y-1 pt-1.5 border-t border-gray-300 text-xs sm:text-sm font-bold text-gray-900">
                                                         <div className="font-black text-sm text-gray-900 uppercase tracking-wider text-left md:text-right border-b border-gray-200 pb-0.5">
-                                                            BILLED TO ({invoice.customer_name || invoice.walkin_name || 'Walk-in Customer'} {(invoice.business_name || invoice.customer_business) && `(${invoice.business_name || invoice.customer_business})`})
+                                                            BILLED TO ({(invoice.business_name || invoice.customer_business || '').trim() || invoice.customer_name || invoice.walkin_name || 'Walk-in Customer'})
                                                         </div>
                                                         <div>
                                                             <span className="font-extrabold text-gray-900">Mobile / Phone: </span>

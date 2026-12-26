@@ -486,11 +486,13 @@ export default function CustomersPage() {
                 includeTotalAmount: statementIncludeTotal
             });
 
-            const isSilent = settings?.silent_print_a4 === 'true' || settings?.silent_print_a4 === true;
+            const a4Printer = (settings?.selected_a4_printer || '').trim();
+            const targetPrinter = a4Printer && a4Printer !== 'same_as_thermal' ? a4Printer : '';
+            const isSilent = targetPrinter !== 'os_dialog';
             await triggerPrintHtml(html, {
                 format: 'a4',
                 silent: isSilent,
-                printerName: settings?.a4_printer || null
+                printerName: targetPrinter !== 'os_dialog' ? targetPrinter : ''
             });
         } catch (err) {
             showAlert(err.message || 'Failed to print statement', 'error', 'Print Error');

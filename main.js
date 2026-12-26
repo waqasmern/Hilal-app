@@ -297,16 +297,20 @@ async function executePrintHtmlDirect(html, printerNameOrOptions) {
     printerName = null;
     isSilent = false;
   }
+  if (isA4 && printerName === 'same_as_thermal') {
+    printerName = null;
+  }
 
   console.log('[main.js print-html] Received print request. Target Printer:', printerName, 'Silent:', isSilent, 'isA4:', isA4);
 
   // If A4 format is requested and no specific printer was selected, auto-target installed A4/Laser printer
-  // so it never accidentally routes A4 documents to an 80mm thermal receipt roll printer (e.g. POS-80)!
+  // so it never accidentally routes A4 documents to an 80mm thermal receipt roll printer (e.g. POS-80, BlackCopper, Xprinter)!
   if (isA4 && (!printerName || printerName === '')) {
     try {
       const printers = mainWindow && !mainWindow.isDestroyed() ? await mainWindow.webContents.getPrintersAsync() : [];
-      const a4Match = printers.find(p => /laser|deskjet|inkjet|officejet|canon|epson|brother|hp/i.test(p.name) && !/pos|80|receipt|thermal|barcode/i.test(p.name)) ||
-                      printers.find(p => !/pos|80|receipt|thermal|barcode/i.test(p.name) && !/onenote|xps|fax/i.test(p.name)) ||
+      const thermalRe = /pos|80mm|58mm|\b80\b|receipt|thermal|barcode|blackcopper|xp-|xprinter|rpp/i;
+      const a4Match = printers.find(p => /laser|deskjet|inkjet|officejet|canon|epson|brother|hp/i.test(p.name) && !thermalRe.test(p.name)) ||
+                      printers.find(p => !thermalRe.test(p.name) && !/onenote|xps|fax/i.test(p.name)) ||
                       printers.find(p => /pdf/i.test(p.name));
       if (a4Match) {
         printerName = a4Match.name;
@@ -399,7 +403,7 @@ async function executePrintHtmlDirect(html, printerNameOrOptions) {
       const printOptions = {
         silent: isSilent,
         printBackground: true,
-        margins: { marginType: 'none' }
+        margins: isA4 ? { marginType: 'printableArea' } : { marginType: 'none' }
       };
 
       if (printerName) {
@@ -408,6 +412,7 @@ async function executePrintHtmlDirect(html, printerNameOrOptions) {
 
       if (isA4) {
         printOptions.pageSize = 'A4';
+        printOptions.scaleFactor = 100;
       } else {
         printOptions.usePrinterDefaultPageSize = true;
       }
